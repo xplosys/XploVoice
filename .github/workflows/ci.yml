@@ -65,3 +65,27 @@ jobs:
       - run: pnpm build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+
+  deploy-config:
+    # The staging/production stack, deploy script and alert rules are valid (no server needed).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Compose file resolves with the example settings
+        run: |
+          cp infra/env/production.env.example infra/env/production.env
+          cp infra/env/staging.env.example infra/env/staging.env
+          mkdir -p infra/env/secrets
+          for s in POSTGRES_PASSWORD XV_DATABASE_URL XV_MIGRATION_DATABASE_URL XV_BACKUP_DATABASE_URL \
+                   XV_RESTORE_ADMIN_URL XV_BACKUP_KEY XV_JWT_SECRET XV_JWT_KEYS XV_ENCRYPTION_KEYS XV_WORKER_KEY \
+                   XV_LIVEKIT_API_SECRET GRAFANA_ADMIN_PASSWORD; do echo ci-placeholder > "infra/env/secrets/$s"; done
+          for env in production staging; do
+            XV_DEPLOY_ENV=$env XV_IMAGE_TAG=ci docker compose -f infra/compose/docker-compose.prod.yml \
+              --env-file infra/env/$env.env --profile monitoring config --quiet
+          done
+      - name: Deploy and backup scripts
+        run: shellcheck infra/deploy/deploy.sh && shellcheck -s sh apps/api/scripts/backup-loop.sh
+      - name: Alert rules and Prometheus configuration
+        run: |
+          docker run --rm -v "$PWD/infra/monitoring:/etc/prometheus:ro" --entrypoint promtool \
+            prom/prometheus:v3.7.3 check config /etc/prometheus/prometheus.yml

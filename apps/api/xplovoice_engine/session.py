@@ -300,6 +300,7 @@ class CallSession:
         except NoProviderError as e:
             log.warning("call %s: no provider (%s)", self.boot.call_id, e)
             self._event("no_provider", {"turn": self.turn_no})
+            EVENTS.labels("no_provider").inc()  # alert NoProviderOnCalls
             if kind != "system":
                 asyncio.get_running_loop().create_task(
                     self._final_words(self.msg["unavailable"], "no_provider", "failed")

@@ -17,14 +17,28 @@ class Vad(Protocol):
 
 
 class EnergyVad:
+    """Speech is energy well above the background. The background is tracked two ways: a running average of
+    quiet frames, and (Phase 9) the quietest frame of the last few seconds ("minimum statistics"). The second
+    lets the detector learn steady noise that is louder than `min_rms` from the start of a call, such as a fan,
+    traffic or a busy room, which would otherwise count as one endless utterance. Real speech has gaps between
+    syllables, so its quietest frames stay near the noise."""
+
+    WINDOW_MS = 3000
+    LEARN_MS = 200  # the window is used once it holds this much audio
+
     def __init__(self, min_rms: float = 400.0, ratio: float = 3.0) -> None:
         self.floor = 100.0
         self.min_rms = min_rms
         self.ratio = ratio
+        self.recent: deque[float] = deque(maxlen=self.WINDOW_MS // FRAME_MS)
 
     def is_speech(self, frame: bytes) -> bool:
         level = rms(frame)
-        speech = level > max(self.min_rms, self.floor * self.ratio)
+        self.recent.append(level)
+        floor = self.floor
+        if len(self.recent) * FRAME_MS >= self.LEARN_MS:
+            floor = max(floor, min(self.recent))
+        speech = level > max(self.min_rms, floor * self.ratio)
         if not speech:  # track background noise only while nobody speaks
             self.floor = 0.95 * self.floor + 0.05 * max(level, 1.0)
         return speech

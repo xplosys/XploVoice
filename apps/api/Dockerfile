@@ -9,7 +9,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY . .
 RUN uv sync --frozen --no-dev
 
-FROM python:3.13-slim
+FROM python:3.13-slim AS runtime
 # Apply Debian security fixes released after the base image was built (image scan blocks HIGH/CRITICAL).
 RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 # pip is not needed at runtime and carries its own vendored libraries; remove it to shrink the attack surface.
@@ -23,3 +23,21 @@ USER 10001
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')"
 CMD ["uvicorn", "xplovoice_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+
+# Backup service image (Phase 9, ADR-0012): the same app plus the PostgreSQL 16 client tools, so pg_dump and
+# pg_restore match the server's major version. Build with `--target backup`.
+FROM runtime AS backup
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && apt-get purge -y curl gnupg && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+USER 10001
+HEALTHCHECK NONE
+CMD ["sh", "/app/scripts/backup-loop.sh"]
+
+# The default image is the API (and voice worker).
+FROM runtime

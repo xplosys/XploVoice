@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+# Deploys an image tag to staging or production on the VPS, with validation and automatic rollback.
+#
+#   infra/deploy/deploy.sh <staging|production> <image-tag>
+#
+# 1. Pulls the tag and runs the readiness checks (preflight) with the new image against the live database.
+#    Any blocking failure stops here, before anything changes.
+# 2. Takes an encrypted backup (the rollback point for data).
+# 3. Runs migrations, then restarts api, web and the voice worker on the new tag.
+# 4. Waits for /readyz, then runs the smoke test against the public addresses.
+# 5. If 4 fails, switches the containers back to the previous tag. Migrations are not reversed automatically:
+#    every migration is written so the previous release still runs against it (expand, then contract in a later
+#    release); if one is not, docs/operations/deployment.md#rollback says how to restore the backup from step 2.
+set -euo pipefail
+
+ENV_NAME="${1:?usage: deploy.sh <staging|production> <image-tag>}"
+TAG="${2:?usage: deploy.sh <staging|production> <image-tag>}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+COMPOSE=(docker compose -f "$ROOT/infra/compose/docker-compose.prod.yml")
+STATE="$ROOT/infra/env/.deployed-$ENV_NAME"
+export XV_DEPLOY_ENV="$ENV_NAME"
+
+set -a
+# shellcheck disable=SC1090
+. "$ROOT/infra/env/$ENV_NAME.env"
+set +a
+
+PREVIOUS="$(cat "$STATE" 2>/dev/null || true)"
+echo "Deploying $TAG to $ENV_NAME (previous: ${PREVIOUS:-none})"
+
+export XV_IMAGE_TAG="$TAG"
+"${COMPOSE[@]}" pull api web voice-worker backup migrate
+
+echo "== Readiness checks with the new release"
+"${COMPOSE[@]}" run --rm --no-deps api python -m xplovoice_api.ops preflight || {
+  echo "Preflight failed: nothing was changed." >&2
+  exit 1
+}
+
+echo "== Backup before migrating"
+"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops backup
+
+echo "== Migrations and restart"
+"${COMPOSE[@]}" up -d --no-deps migrate
+"${COMPOSE[@]}" wait migrate
+"${COMPOSE[@]}" up -d --no-deps api web voice-worker backup caddy
+
+echo "== Waiting for the API"
+for _ in $(seq 1 60); do
+  if "${COMPOSE[@]}" exec -T api python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/readyz')" 2>/dev/null; then
+    break
+  fi
+  sleep 2
+done
+
+echo "== Smoke test"
+if "${COMPOSE[@]}" run --rm --no-deps api python -m xplovoice_api.ops smoke \
+  --api "https://$XV_API_HOST" --web "https://$XV_WEB_HOST"; then
+  echo "$TAG" > "$STATE"
+  echo "Deployed $TAG to $ENV_NAME."
+  exit 0
+fi
+
+echo "Smoke test failed." >&2
+if [ -n "$PREVIOUS" ]; then
+  echo "Rolling back to $PREVIOUS" >&2
+  export XV_IMAGE_TAG="$PREVIOUS"
+  "${COMPOSE[@]}" up -d --no-deps api web voice-worker backup
+fi
+exit 1

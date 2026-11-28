@@ -1,0 +1,202 @@
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+# Staging and production on one Ubuntu VPS (master prompt section 30). Images are built and scanned by CI (release.yml) and
+# pulled by tag; nothing is built on the server. Secrets are Docker secrets (files under /run/secrets, read
+# through XV_SECRETS_DIR), never environment variables in this file. See docs/operations/deployment.md.
+#
+#   infra/deploy/deploy.sh production <image-tag>
+#
+# Monitoring (Prometheus, Alertmanager, Grafana, Loki): add `--profile monitoring`.
+# The low-cost development VPS is for synthetic data only: never run Healthcare Mode with PHI on it.
+name: xplovoice
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }
+
+x-app: &app
+  image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-api:${XV_IMAGE_TAG:?set XV_IMAGE_TAG}
+  env_file: ../env/${XV_DEPLOY_ENV:-production}.env
+  secrets:
+    - XV_DATABASE_URL
+    - XV_JWT_SECRET
+    - XV_JWT_KEYS
+    - XV_ENCRYPTION_KEYS
+    - XV_WORKER_KEY
+    - XV_LIVEKIT_API_SECRET
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  caddy:
+    image: caddy:2.10.2
+    ports: ["80:80", "443:443"]
+    env_file: ../env/${XV_DEPLOY_ENV:-production}.env
+    volumes:
+      - ../caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [web, api]
+    restart: unless-stopped
+    logging: *logging
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/POSTGRES_PASSWORD
+    secrets: [POSTGRES_PASSWORD]
+    volumes:
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d xplovoice"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      XV_SECRETS_DIR: /run/secrets
+    secrets: [XV_MIGRATION_DATABASE_URL, XV_JWT_SECRET, XV_JWT_KEYS, XV_ENCRYPTION_KEYS, XV_WORKER_KEY, XV_LIVEKIT_API_SECRET]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["uvicorn", "xplovoice_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers",
+              "--forwarded-allow-ips", "*", "--workers", "${XV_API_WORKERS:-2}"]
+    environment:
+      XV_SECRETS_DIR: /run/secrets
+      XV_COMMIT_SHA: ${XV_IMAGE_TAG}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  voice-worker:
+    <<: *app
+    command: ["python", "-m", "xplovoice_worker"]
+    environment:
+      XV_SECRETS_DIR: /run/secrets
+      XV_COMMIT_SHA: ${XV_IMAGE_TAG}
+      XV_INTERNAL_API_URL: http://api:8000
+      XV_WORKER_METRICS_ADDR: 0.0.0.0
+    stop_grace_period: 15m  # calls in progress finish before the worker stops
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9100/metrics')"]
+      interval: 15s
+      timeout: 3s
+    depends_on: [api, livekit]
+
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes: ["../env/livekit.${XV_DEPLOY_ENV:-production}.yaml:/etc/livekit.yaml:ro"]
+    ports: ["7881:7881", "50000-50200:50000-50200/udp"]
+    restart: unless-stopped
+    logging: *logging
+
+  web:
+    image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-web:${XV_IMAGE_TAG}
+    environment:
+      XV_API_INTERNAL_URL: http://api:8000
+    depends_on: [api]
+    restart: unless-stopped
+    logging: *logging
+
+  # Nightly encrypted backup, weekly restore drill (ADR-0012, docs/operations/backup-and-recovery.md).
+  backup:
+    <<: *app
+    image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-api-backup:${XV_IMAGE_TAG}  # built with --target backup
+    environment:
+      XV_SECRETS_DIR: /run/secrets
+      XV_COMMIT_SHA: ${XV_IMAGE_TAG}
+      XV_BACKUP_DIR: /backups
+    secrets:
+      - XV_DATABASE_URL
+      - XV_BACKUP_DATABASE_URL
+      - XV_BACKUP_KEY
+      - XV_RESTORE_ADMIN_URL
+      - XV_JWT_SECRET
+      - XV_JWT_KEYS
+      - XV_ENCRYPTION_KEYS
+      - XV_WORKER_KEY
+      - XV_LIVEKIT_API_SECRET
+    volumes: [backups:/backups]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.7.3
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
+    restart: unless-stopped
+  alertmanager:
+    profiles: [monitoring]
+    image: prom/alertmanager:v0.28.1
+    volumes: [../monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro]
+    restart: unless-stopped
+  grafana:
+    profiles: [monitoring]
+    image: grafana/grafana:12.2.1
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/GRAFANA_ADMIN_PASSWORD
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    secrets: [GRAFANA_ADMIN_PASSWORD]
+    ports: ["127.0.0.1:3001:3000"]  # over an SSH tunnel only, never public
+    volumes:
+      - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    restart: unless-stopped
+  loki:
+    profiles: [monitoring]
+    image: grafana/loki:3.5.7
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes: ["../monitoring/loki.yml:/etc/loki/loki.yml:ro", "lokidata:/loki"]
+    restart: unless-stopped
+  promtail:
+    profiles: [monitoring]
+    image: grafana/promtail:3.5.7
+    command: ["-config.file=/etc/promtail/promtail.yml"]
+    volumes:
+      - ../monitoring/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+
+secrets:
+  POSTGRES_PASSWORD: { file: ../env/secrets/POSTGRES_PASSWORD }
+  XV_DATABASE_URL: { file: ../env/secrets/XV_DATABASE_URL }
+  XV_MIGRATION_DATABASE_URL: { file: ../env/secrets/XV_MIGRATION_DATABASE_URL }
+  XV_BACKUP_DATABASE_URL: { file: ../env/secrets/XV_BACKUP_DATABASE_URL }
+  XV_RESTORE_ADMIN_URL: { file: ../env/secrets/XV_RESTORE_ADMIN_URL }
+  XV_BACKUP_KEY: { file: ../env/secrets/XV_BACKUP_KEY }
+  XV_JWT_SECRET: { file: ../env/secrets/XV_JWT_SECRET }
+  XV_JWT_KEYS: { file: ../env/secrets/XV_JWT_KEYS }
+  XV_ENCRYPTION_KEYS: { file: ../env/secrets/XV_ENCRYPTION_KEYS }
+  XV_WORKER_KEY: { file: ../env/secrets/XV_WORKER_KEY }
+  XV_LIVEKIT_API_SECRET: { file: ../env/secrets/XV_LIVEKIT_API_SECRET }
+  GRAFANA_ADMIN_PASSWORD: { file: ../env/secrets/GRAFANA_ADMIN_PASSWORD }
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  backups:
+  promdata:
+  grafanadata:
+  lokidata:
