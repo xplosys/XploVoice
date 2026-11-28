@@ -1,0 +1,25 @@
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+# Public entry point for staging and production (docker-compose.prod.yml). Caddy obtains and renews TLS
+# certificates itself. Only the web app, the public API and LiveKit signalling are reachable from outside:
+# /metrics, the worker API and the API docs are blocked here as well as in the API itself.
+{
+	email {$XV_ACME_EMAIL}
+}
+
+{$XV_WEB_HOST} {
+	encode gzip
+	reverse_proxy web:3000
+}
+
+{$XV_API_HOST} {
+	@private path /metrics /metrics/* /internal/* /docs /docs/* /openapi.json /redoc
+	respond @private 404
+	request_body {
+		max_size 10MB
+	}
+	reverse_proxy api:8000
+}
+
+{$XV_LIVEKIT_HOST} {
+	reverse_proxy livekit:7880
+}

@@ -108,3 +108,35 @@ Use synthetic data only. Never enter real patient information.
 - Once active, viewers and agent designers see calls without transcripts or numbers; every look at a call is in
   **Healthcare → PHI access log**. Anyone can **Report an incident**.
 - `XV_HEALTHCARE_CONTROL_TEST_MAX_AGE_DAYS` (default 30) sets how recent the control tests must be.
+
+## Operations, backups and load testing (Phase 9)
+
+- **Signing keys.** In development access tokens use HS256 with `XV_JWT_SECRET`. To try Ed25519 as in production,
+  set `XV_JWT_KEYS` to the output of `uv run python -m xplovoice_api.ops gen-jwt-key`. Public keys are at
+  http://localhost:8000/.well-known/jwks.json.
+- **Readiness checks.** `uv run python -m xplovoice_api.ops preflight` (warnings only in development). The same
+  checks run from **Admin → Operations**.
+- **Backup role.** New databases get `xplovoice_backup` from `postgres-init.sql`. For a database created before
+  Phase 9, run as the postgres superuser:
+
+  ```sql
+  create role xplovoice_backup login bypassrls password 'xplovoice_backup';
+  grant pg_read_all_data to xplovoice_backup;
+  ```
+
+- **Backups and drills** need the PostgreSQL 16 client (`pg_dump`, `pg_restore`):
+
+  ```bash
+  export XV_BACKUP_DATABASE_URL=postgresql+psycopg://xplovoice_backup:xplovoice_backup@localhost:5432/xplovoice
+  export XV_RESTORE_ADMIN_URL=postgresql+psycopg://postgres:<postgres password>@localhost:5432/postgres
+  export XV_BACKUP_KEY=$(uv run python -m xplovoice_api.ops gen-backup-key)
+  uv run python -m xplovoice_api.ops backup          # into ./backups
+  uv run python -m xplovoice_api.ops verify-backup   # restore drill of the newest backup
+  ```
+
+  The backup tests use `XV_TEST_SUPERUSER_URL` (default `postgres:postgres-ci-only@localhost`) and
+  `XV_TEST_BACKUP_URL`.
+- **Load test.** See [the load test report](benchmarks/phase-9-load.md) for the commands; raise
+  `XV_API_RATE_LIMIT_PER_MINUTE` because the load generator is one address.
+- **Smoke test.** `uv run python -m xplovoice_api.ops smoke --api http://localhost:8000 --web http://localhost:3000 --dev`.
+- Staging and production: [deployment](operations/deployment.md).

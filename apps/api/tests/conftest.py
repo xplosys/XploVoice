@@ -54,6 +54,7 @@ def clean(owner_engine):
         c.execute(text("truncate ai_rate_cards, ai_models, platform_ai_routes cascade"))
         c.execute(text("truncate billing_plans, plan_prices, fx_rates, tax_rates cascade"))
         c.execute(text("truncate vendor_compliance_records, compliance_evidence cascade"))
+        c.execute(text("truncate ops_backup_runs, ops_check_runs"))
         c.execute(text(_AI_SEED.MOCK_SEED))
         c.execute(
             text(

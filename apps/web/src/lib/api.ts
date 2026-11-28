@@ -310,3 +310,28 @@ export type Risk = { id: string; title: string; description: string; likelihood:
 export type ComplianceReport = { organisation: string; generated_at: string; mode: string; gate: GateCheck[]; evidence: Evidence[];
   open_risks: Risk[]; open_incidents: number; retention: Record<string, number>; phi_accesses_30_days: number;
   phi_denials_30_days: number; rights_requests_open: number; rights_requests_overdue: number; statement: string };
+
+// Phase 9: voice quality and the operations console
+export type CallQuality = {
+  replies: number; greeting_ms: number | null; p50_ms: number | null; p95_ms: number | null; max_ms: number | null;
+  within_target_percent: number | null; target_ms: number; barge_ins: number; no_provider: number; recoveries: number;
+  ended_by: string | null; score: number | null; grade: "good" | "fair" | "poor" | "not_enough_data"; reasons: string[];
+};
+export type VoiceQuality = {
+  days: number; target_ms: number; calls: number; replies: number; p50_ms: number | null; p95_ms: number | null;
+  within_target_percent: number | null; stages_p95_ms: { stt: number | null; llm_first_token: number | null; tts_first_audio: number | null };
+  by_agent: { agent_id: string; agent: string; calls: number; replies: number; p50_ms: number | null; p95_ms: number | null;
+    within_target_percent: number | null; barge_ins_per_call: number | null; calls_without_provider: number; recovered_calls: number }[];
+  by_language: { language: string; replies: number; p95_ms: number | null }[];
+};
+export type OpsCheck = { key: string; name: string; status: "pass" | "warn" | "fail"; detail: string; blocking: boolean };
+export type OpsCheckRun = { id: string | null; created_at: string | null; passed: boolean; blocking_failures: number; environment: string;
+  commit_sha: string; results: OpsCheck[]; reason: string | null };
+export type BackupRun = { id: string; kind: "backup" | "restore_drill"; status: "succeeded" | "failed"; started_at: string; finished_at: string;
+  file_name: string | null; size_bytes: number | null; sha256: string | null; alembic_revision: string | null; tables_count: number | null;
+  rows_count: number | null; details: { seconds?: number; restore_seconds?: number; checks?: { key: string; name: string; passed: boolean; detail: string }[] };
+  error: string | null; environment: string };
+export type OpsOverview = { environment: string; commit_sha: string; signing: string; signing_key_ids: string[]; max_request_mb: number;
+  api_rate_limit_per_minute: number; telephony_enabled: boolean; healthcare_enabled: boolean; voice_latency_target_ms: number;
+  backup_max_age_hours: number; restore_drill_max_age_days: number; latest_check: OpsCheckRun | null; last_backup: BackupRun | null;
+  last_drill: BackupRun | null };

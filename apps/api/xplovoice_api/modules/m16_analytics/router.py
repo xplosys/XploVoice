@@ -12,8 +12,10 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from ...core.config import get_settings
 from ...core.context import Ctx, require
 from ...core.permissions import Perm, has
+from . import quality
 
 router = APIRouter(prefix="/v1/analytics", tags=["M16 analytics"])
 
@@ -211,3 +213,13 @@ def overview(ctx: Ctx = Depends(require(Perm.ANALYTICS_READ)), days: int = Query
         end_reasons=end_reasons,
         outcomes=outcomes,
     )
+
+
+@router.get("/voice-quality", response_model=quality.VoiceQualityOut)
+def voice_quality(
+    ctx: Ctx = Depends(require(Perm.ANALYTICS_READ)), days: int = Query(30, ge=1, le=366)
+) -> quality.VoiceQualityOut:
+    """How fast agents answered (first audible reply, p50 and p95, against the target), per agent and language,
+    with barge-ins, calls no provider could answer and recovered calls. Timings only, no conversation content."""
+    since = datetime.now(UTC) - timedelta(days=days)
+    return quality.overview(ctx.session, since=since, days=days, target_ms=get_settings().voice_latency_target_ms)

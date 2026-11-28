@@ -1,0 +1,20 @@
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+# LiveKit for staging/production. Copy to livekit.<env>.yaml (never committed). The key pair must match
+# XV_LIVEKIT_API_KEY and the XV_LIVEKIT_API_SECRET secret. Media goes over UDP 50000-50200 (open it in the
+# firewall); signalling goes through Caddy on XV_LIVEKIT_HOST.
+port: 7880
+bind_addresses: [""]
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50200
+  use_external_ip: true
+keys:
+  APIreplace-me: replace-with-the-livekit-api-secret-at-least-32-characters
+prometheus_port: 6789
+logging:
+  level: info
+webhook:
+  api_key: APIreplace-me
+  urls:
+    - http://api:8000/v1/webhooks/livekit

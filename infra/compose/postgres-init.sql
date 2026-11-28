@@ -10,6 +10,10 @@ create role xplovoice_app login password 'xplovoice_app' nosuperuser nobypassrls
 -- because FORCE ROW LEVEL SECURITY also applies to the table owner. Nobody can log in as it.
 create role xplovoice_definer nologin bypassrls;
 grant xplovoice_definer to xplovoice_owner;
+-- xplovoice_backup: pg_dump only (Phase 9, ADR-0012). Reads every table, including through FORCE ROW LEVEL
+-- SECURITY (BYPASSRLS), and writes nothing except its own rows in ops_backup_runs. Never used by the app.
+create role xplovoice_backup login password 'xplovoice_backup' nosuperuser bypassrls nocreaterole nocreatedb;
+grant pg_read_all_data to xplovoice_backup;
 create database xplovoice owner xplovoice_owner;
 \connect xplovoice
 create extension if not exists pgcrypto;

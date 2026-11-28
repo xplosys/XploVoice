@@ -17,7 +17,7 @@ from ..m02_tenant.models import Membership, Tenant
 router = APIRouter(prefix="/admin/v1", tags=["M17 Super Admin"])
 
 
-def platform_admin(ctx: Ctx = Depends(get_ctx)) -> Ctx:
+def platform_admin(ctx: Ctx = Depends(get_ctx, scope="function")) -> Ctx:
     if not ctx.user.is_platform_admin:
         ctx.audit("admin.access", result="denied")
         ctx.session.commit()

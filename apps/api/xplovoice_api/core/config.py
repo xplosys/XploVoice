@@ -1,6 +1,7 @@
 # XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 """Runtime configuration. Secrets come from the environment (or a secrets manager that injects env vars)."""
 
+import os
 from functools import lru_cache
 from typing import Literal
 
@@ -20,8 +21,25 @@ class Settings(BaseSettings):
     # Migration/owner role, used only by Alembic.
     migration_database_url: str = "postgresql+psycopg://xplovoice_owner:xplovoice_owner@localhost:5432/xplovoice"
     redis_url: str = "redis://localhost:6379/0"
+    # Phase 9 (load test finding, docs/benchmarks/phase-9-load.md): a request holds its pooled database
+    # connection while it waits for a worker thread, and a thread can block waiting for a connection. Under load
+    # every thread ended up waiting for a connection held by a request waiting for a thread, and requests hung
+    # until the pool timed out. So each process admits at most `api_max_in_flight` requests at a time (the rest
+    # wait without a thread or a connection), fewer than its pooled connections, and a request that waits longer
+    # than `api_queue_timeout_seconds` gets 503 instead of hanging. Connections per process:
+    # db_pool_size + db_max_overflow; keep (API processes x that) + 20 under PostgreSQL max_connections.
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: float = 10.0
+    api_max_in_flight: int = 16
+    api_queue_timeout_seconds: float = 15.0
 
     jwt_secret: str = Field(default="dev-only-change-me-dev-only-change-me", min_length=32)
+    # Phase 9: access tokens are signed with Ed25519 (EdDSA) when keys are set: one or more PEM private keys,
+    # newest first. The first signs; all verify, so a key is rotated by putting a new one in front and removing
+    # the old one after the access-token lifetime. Required in staging and production; development falls back to
+    # HS256 with `jwt_secret`. Public keys are published at /.well-known/jwks.json.
+    jwt_keys: str = ""
     jwt_issuer: str = "https://api.xplovoice.com"
     access_token_minutes: int = 15
     refresh_token_days: int = 30
@@ -88,14 +106,43 @@ class Settings(BaseSettings):
     healthcare_control_test_max_age_days: int = 30
     commit_sha: str = "unknown"
 
+    # Phase 9 hardening. Requests larger than this are refused with 413 before the body is read (knowledge
+    # uploads are at most 5 MB, about 6.7 MB as base64). The per-address limit covers every /v1 and /admin route.
+    max_request_bytes: int = 10 * 1024 * 1024
+    api_rate_limit_per_minute: int = 1200
+    # Backups (M18, ADR-0012): pg_dump through a read-only role that may bypass row-level security, encrypted
+    # with AES-256-GCM under `backup_key` (32 bytes, base64) before it touches the disk. The restore drill restores
+    # into a scratch database through `restore_admin_url` (a role that may create databases) and checks it.
+    backup_database_url: str | None = None
+    backup_dir: str = "./backups"
+    backup_key: str | None = None
+    backup_keep_days: int = 14
+    backup_keep_min: int = 7
+    restore_admin_url: str | None = None
+    backup_max_age_hours: int = 26
+    restore_drill_max_age_days: int = 8
+    # Voice quality (M08/M16): the engineering target for the first audible reply, p95 (master prompt section 7).
+    voice_latency_target_ms: int = 1500
+
     @property
     def is_production_like(self) -> bool:
         return self.environment in ("staging", "production")
 
 
-@lru_cache
-def get_settings() -> Settings:
-    settings = Settings()
+DEV_SECRET_FIELDS = ("jwt_secret", "worker_key", "simulated_carrier_secret", "test_payment_secret")
+
+
+def load_settings() -> Settings:
+    """Settings from the environment, then from one file per setting in XV_SECRETS_DIR (Docker or Kubernetes
+    secrets, or a secrets-manager agent that writes files), so secrets need not be environment variables."""
+    secrets_dir = os.environ.get("XV_SECRETS_DIR")
+    if secrets_dir and os.path.isdir(secrets_dir):
+        return Settings(_secrets_dir=secrets_dir)  # type: ignore[call-arg]
+    return Settings()
+
+
+def validate(settings: Settings) -> Settings:
+    """Refuses to start staging or production with a development secret or without real keys."""
     if settings.is_production_like and settings.jwt_secret.startswith("dev-only"):
         raise RuntimeError("XV_JWT_SECRET must be set outside development")
     if settings.is_production_like and (
@@ -104,4 +151,11 @@ def get_settings() -> Settings:
         raise RuntimeError("XV_WORKER_KEY and XV_LIVEKIT_API_SECRET must be set outside development")
     if settings.is_production_like and not settings.encryption_keys:
         raise RuntimeError("XV_ENCRYPTION_KEYS must be set outside development")
+    if settings.is_production_like and not settings.jwt_keys.strip():
+        raise RuntimeError("XV_JWT_KEYS (Ed25519 signing keys) must be set outside development")
     return settings
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return validate(load_settings())

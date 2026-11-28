@@ -84,7 +84,7 @@ def update_tenant(data: TenantPatch, ctx: Ctx = Depends(require(Perm.TENANT_MANA
 
 
 @router.get("/v1/tenants/mine", response_model=list[MyTenantOut])
-def my_tenants(ctx: Ctx = Depends(get_ctx)) -> list[MyTenantOut]:
+def my_tenants(ctx: Ctx = Depends(get_ctx, scope="function")) -> list[MyTenantOut]:
     set_context(ctx.session, user_id=ctx.user.id)
     rows = ctx.session.execute(
         select(Membership.tenant_id, Membership.role, Tenant.name)
@@ -269,7 +269,7 @@ def _join(session: Session, inv: Invitation, user: User, meta_ip: str | None, ci
 
 
 @router.post("/v1/invitations/accept", response_model=TokenOut)
-def accept_invite(data: AcceptInviteIn, ctx: Ctx = Depends(get_ctx)) -> TokenOut:
+def accept_invite(data: AcceptInviteIn, ctx: Ctx = Depends(get_ctx, scope="function")) -> TokenOut:
     """Accept as an existing signed-in user. The invitation email must match the account email."""
     inv = _load_invite(ctx.session, data.token)
     if inv.email.lower() != ctx.user.email.lower():

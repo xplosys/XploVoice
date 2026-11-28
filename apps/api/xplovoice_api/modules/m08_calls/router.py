@@ -25,6 +25,7 @@ from ..m05_agents.runtime import engine_config
 from ..m05_agents.schemas import AgentConfig
 from ..m09_tools import conversation
 from ..m15_usage import billing
+from ..m16_analytics.quality import CallQuality, call_quality
 from ..m19_healthcare.mode import phi_mode
 from ..m20_phi.classify import mask_number
 from ..m23_audit import service as phi_log
@@ -230,6 +231,20 @@ def read_call(call_id: UUID, ctx: Ctx = Depends(require(Perm.CALLS_READ))) -> Ca
                 select(CallProviderEvent).where(CallProviderEvent.call_id == c.id).order_by(CallProviderEvent.id)
             )
         ],
+    )
+
+
+@router.get("/v1/calls/{call_id}/quality", response_model=CallQuality)
+def read_call_quality(call_id: UUID, ctx: Ctx = Depends(require(Perm.CALLS_READ))) -> CallQuality:
+    """Voice quality of one call (Phase 9): reply latency against the target, barge-ins, provider gaps and
+    recoveries, with the reasons for the score. Built from timings only, so it holds no PHI."""
+    c, _, _ = _get_call(ctx, call_id)
+    return call_quality(
+        ctx.session,
+        call_id=c.id,
+        recoveries=c.recoveries,
+        end_reason=c.end_reason,
+        target_ms=get_settings().voice_latency_target_ms,
     )
 
 

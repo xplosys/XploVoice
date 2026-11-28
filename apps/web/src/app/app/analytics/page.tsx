@@ -1,7 +1,7 @@
 // XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { api, type Analytics } from "@/lib/api";
+import { api, type Analytics, type VoiceQuality } from "@/lib/api";
 import { can, getMe } from "@/lib/me";
 import { label } from "@/lib/tones";
 import { fmtMoney } from "@/lib/utils";
@@ -47,7 +47,10 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   if (!can(me, "analytics:read")) redirect("/app");
   const { days: d } = await searchParams;
   const days = RANGES.includes(Number(d)) ? Number(d) : 30;
-  const a = await api<Analytics>(`/v1/analytics/overview?days=${days}`);
+  const [a, vq] = await Promise.all([
+    api<Analytics>(`/v1/analytics/overview?days=${days}`),
+    api<VoiceQuality>(`/v1/analytics/voice-quality?days=${days}`),
+  ]);
   const t = a.totals;
   const money = a.by_day.some((r) => r.charges !== null);
   return (
@@ -89,6 +92,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             <ul className="mt-1 text-sm">{a.end_reasons.map((c) => <li key={c.key} className="flex justify-between"><span>{label(c.key)}</span><span className="tabular-nums">{c.count}</span></li>)}</ul></div>
         </Card>
       </div>
+      <VoiceQualityCard vq={vq} />
       <Card>
         <h2 className="font-medium">What the agents did</h2>
         <dl className="mt-2 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
@@ -112,5 +116,49 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         </Card>
       )}
     </div>
+  );
+}
+
+const ms = (v: number | null) => (v === null ? "—" : `${v.toLocaleString()} ms`);
+const LANG: Record<string, string> = { "hi-IN": "Hindi", "hi-Latn-IN": "Hinglish", "en-IN": "Indian English", "en-US": "US English" };
+
+/** Voice quality: how fast the agents answered, with the target drawn as a marker on each agent's bar. */
+function VoiceQualityCard({ vq }: { vq: VoiceQuality }) {
+  const scale = Math.max(vq.target_ms * 1.5, ...vq.by_agent.map((r) => r.p95_ms ?? 0));
+  const over = vq.p95_ms !== null && vq.p95_ms > vq.target_ms;
+  return (
+    <Card className="space-y-4 p-0">
+      <div className="px-6 pt-5">
+        <h2 className="font-medium">Voice quality</h2>
+        <p className="text-sm text-slate-600">How long callers waited for the agent&apos;s first words after they stopped speaking, on {vq.replies.toLocaleString()} replies in {vq.calls.toLocaleString()} calls. The target is {vq.target_ms.toLocaleString()} ms for 95% of replies.</p>
+      </div>
+      {vq.replies === 0 ? <p className="px-6 pb-5 text-sm text-slate-600">No voice calls in this range.</p> : (<>
+        <div className="grid grid-cols-2 gap-4 px-6 sm:grid-cols-4">
+          <div><p className="text-xs text-slate-500">Typical reply</p><p className="text-xl font-semibold tabular-nums">{ms(vq.p50_ms)}</p></div>
+          <div><p className="text-xs text-slate-500">95% of replies within</p><p className={`text-xl font-semibold tabular-nums ${over ? "text-red-700" : ""}`}>{ms(vq.p95_ms)}</p></div>
+          <div><p className="text-xs text-slate-500">Within target</p><p className="text-xl font-semibold tabular-nums">{vq.within_target_percent === null ? "—" : `${vq.within_target_percent}%`}</p></div>
+          <div><p className="text-xs text-slate-500">Slowest stage (p95)</p><p className="text-sm">STT {ms(vq.stages_p95_ms.stt)} · LLM {ms(vq.stages_p95_ms.llm_first_token)} · TTS {ms(vq.stages_p95_ms.tts_first_audio)}</p></div>
+        </div>
+        <table className="w-full text-left text-sm"><thead className="border-t border-slate-200 text-slate-500"><tr>
+          <th className="px-6 py-2 font-medium">Agent</th><th className="px-3 py-2 font-medium">95% within (target marked)</th>
+          <th className="px-3 py-2 text-right font-medium">Within target</th><th className="px-3 py-2 text-right font-medium">Cut-ins per call</th>
+          <th className="px-6 py-2 text-right font-medium">No provider · recovered</th></tr></thead>
+          <tbody>{vq.by_agent.map((r) => (
+            <tr key={r.agent_id} className="border-t border-slate-100">
+              <td className="px-6 py-2"><Link className="underline" href={`/app/agents/${r.agent_id}`}>{r.agent}</Link><span className="block text-xs text-slate-500">{r.calls} calls</span></td>
+              <td className="px-3 py-2">
+                <div className="relative h-4 w-full min-w-40 rounded bg-slate-100" role="img" aria-label={`95% within ${ms(r.p95_ms)}, target ${vq.target_ms} ms`}>
+                  {r.p95_ms !== null && <div className={`h-4 rounded ${r.p95_ms > vq.target_ms ? "bg-amber-500" : "bg-brand-500"}`} style={{ width: `${Math.min(100, (r.p95_ms / scale) * 100)}%` }} />}
+                  <div className="absolute inset-y-0 w-0.5 bg-slate-700" style={{ left: `${(vq.target_ms / scale) * 100}%` }} />
+                </div>
+                <span className="text-xs tabular-nums text-slate-600">{ms(r.p95_ms)}</span>
+              </td>
+              <td className="px-3 py-2 text-right tabular-nums">{r.within_target_percent === null ? "—" : `${r.within_target_percent}%`}</td>
+              <td className="px-3 py-2 text-right tabular-nums">{r.barge_ins_per_call ?? "—"}</td>
+              <td className="px-6 py-2 text-right tabular-nums">{r.calls_without_provider} · {r.recovered_calls}</td>
+            </tr>))}</tbody></table>
+        {vq.by_language.length > 0 && <p className="px-6 pb-5 text-sm text-slate-600">By language (95% within): {vq.by_language.map((l) => `${LANG[l.language] ?? l.language} ${ms(l.p95_ms)} (${l.replies})`).join(" · ")}</p>}
+      </>)}
+    </Card>
   );
 }
