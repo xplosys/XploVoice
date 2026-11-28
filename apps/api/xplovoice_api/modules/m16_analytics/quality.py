@@ -145,34 +145,40 @@ class VoiceQualityOut(BaseModel):
     by_language: list[dict[str, Any]]
 
 
-_REPLIES = (
-    "select c.agent_id, c.id as call_id, coalesce(c.language, '') as language, "
+# Plain literal SQL (no interpolation); every value is a bound parameter.
+_TOTAL_SQL = (
+    "with r as (select c.agent_id, c.id as call_id, coalesce(c.language, '') as language, "
     "(e.data->>'first_audible_ms')::numeric as audible, (e.data->>'stt_ms')::numeric as stt, "
     "(e.data->>'llm_first_token_ms')::numeric as llm, (e.data->>'tts_first_audio_ms')::numeric as tts "
-    "from call_events e join calls c on c.id = e.call_id and c.tenant_id = e.tenant_id "
-    "where e.tenant_id = app_tenant_id() and e.type = 'turn.metrics' and c.channel <> 'chat' "
-    "and c.created_at >= :since and e.data->>'kind' = 'reply' and coalesce(e.data->>'interrupted', 'false') = 'false'"
-)
-
-
-# Built once from fixed fragments; no user input reaches these strings (parameters are bound).
-_PCT = (
-    "percentile_disc(0.5) within group (order by audible) as p50, "
-    "percentile_disc(0.95) within group (order by audible) as p95"
-)
-_WITHIN = "round(100.0 * count(*) filter (where audible <= :target) / nullif(count(audible), 0), 1) as within"
-_TOTAL_SQL = (
-    f"with r as ({_REPLIES}) select count(*) as replies, count(distinct call_id) as calls, {_PCT}, {_WITHIN}, "  # noqa: S608
-    "percentile_disc(0.95) within group (order by stt) as stt95, "
-    "percentile_disc(0.95) within group (order by llm) as llm95, "
+    "from call_events e join calls c on c.id = e.call_id and c.tenant_id = e.tenant_id where e.tenant_id "
+    "= app_tenant_id() and e.type = 'turn.metrics' and c.channel <> 'chat' and c.created_at >= :since and"
+    " e.data->>'kind' = 'reply' and coalesce(e.data->>'interrupted', 'false') = 'false') select count(*) "
+    "as replies, count(distinct call_id) as calls, percentile_disc(0.5) within group (order by audible) "
+    "as p50, percentile_disc(0.95) within group (order by audible) as p95, round(100.0 * count(*) filter "
+    "(where audible <= :target) / nullif(count(audible), 0), 1) as within, percentile_disc(0.95) within "
+    "group (order by stt) as stt95, percentile_disc(0.95) within group (order by llm) as llm95, "
     "percentile_disc(0.95) within group (order by tts) as tts95 from r"
 )
 _PER_AGENT_SQL = (
-    f"with r as ({_REPLIES}) select agent_id, count(*) as replies, {_PCT}, {_WITHIN} from r group by agent_id"  # noqa: S608
+    "with r as (select c.agent_id, c.id as call_id, coalesce(c.language, '') as language, "
+    "(e.data->>'first_audible_ms')::numeric as audible, (e.data->>'stt_ms')::numeric as stt, "
+    "(e.data->>'llm_first_token_ms')::numeric as llm, (e.data->>'tts_first_audio_ms')::numeric as tts "
+    "from call_events e join calls c on c.id = e.call_id and c.tenant_id = e.tenant_id where e.tenant_id "
+    "= app_tenant_id() and e.type = 'turn.metrics' and c.channel <> 'chat' and c.created_at >= :since and"
+    " e.data->>'kind' = 'reply' and coalesce(e.data->>'interrupted', 'false') = 'false') select agent_id,"
+    " count(*) as replies, percentile_disc(0.5) within group (order by audible) as p50, "
+    "percentile_disc(0.95) within group (order by audible) as p95, round(100.0 * count(*) filter (where "
+    "audible <= :target) / nullif(count(audible), 0), 1) as within from r group by agent_id"
 )
 _BY_LANGUAGE_SQL = (
-    f"with r as ({_REPLIES}) select language, count(*) as replies, "  # noqa: S608
-    "percentile_disc(0.95) within group (order by audible) as p95 from r group by language order by 2 desc"
+    "with r as (select c.agent_id, c.id as call_id, coalesce(c.language, '') as language, "
+    "(e.data->>'first_audible_ms')::numeric as audible, (e.data->>'stt_ms')::numeric as stt, "
+    "(e.data->>'llm_first_token_ms')::numeric as llm, (e.data->>'tts_first_audio_ms')::numeric as tts "
+    "from call_events e join calls c on c.id = e.call_id and c.tenant_id = e.tenant_id where e.tenant_id "
+    "= app_tenant_id() and e.type = 'turn.metrics' and c.channel <> 'chat' and c.created_at >= :since and"
+    " e.data->>'kind' = 'reply' and coalesce(e.data->>'interrupted', 'false') = 'false') select language,"
+    " count(*) as replies, percentile_disc(0.95) within group (order by audible) as p95 from r group by "
+    "language order by 2 desc"
 )
 
 

@@ -35,8 +35,14 @@ jobs:
       - run: uv sync --frozen
       - name: Lint
         run: uv run ruff check . && uv run ruff format --check .
-      - name: PostgreSQL 16 client (backup and restore drill tests; the runner's default client is newer)
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends postgresql-client-16
+      - name: PostgreSQL 16 client (backup and restore drill tests; the runner's own client is newer)
+        # A newer pg_restore writes settings a 16 server refuses (transaction_timeout), and the runner image has
+        # no 16 package, so take the binaries from the database service container itself.
+        run: |
+          cid=$(docker ps -q --filter ancestor=pgvector/pgvector:pg16)
+          sudo mkdir -p /usr/lib/postgresql/16
+          sudo docker cp "$cid:/usr/lib/postgresql/16/bin" /usr/lib/postgresql/16/
+          /usr/lib/postgresql/16/bin/pg_dump --version && /usr/lib/postgresql/16/bin/pg_restore --version
       - name: Create database roles
         env:
           PGPASSWORD: postgres-ci-only

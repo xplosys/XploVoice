@@ -96,13 +96,17 @@ def _check_out(r: Any) -> CheckRunOut:
     )
 
 
-_BACKUP_COLS = (
-    "id, kind, status, started_at, finished_at, file_name, size_bytes, sha256, alembic_revision, tables_count, "
-    "rows_count, details, error, environment"
+# Plain literal SQL (no interpolation).
+_LAST_RUN_SQL = (
+    "select id, kind, status, started_at, finished_at, file_name, size_bytes, sha256, alembic_revision, "
+    "tables_count, rows_count, details, error, environment from ops_backup_runs where kind = :k order by "
+    "finished_at desc limit 1"
 )
-# Fixed column list, no user input.
-_LAST_RUN_SQL = f"select {_BACKUP_COLS} from ops_backup_runs where kind = :k order by finished_at desc limit 1"  # noqa: S608
-_RUNS_SQL = f"select {_BACKUP_COLS} from ops_backup_runs order by finished_at desc limit :n"  # noqa: S608
+_RUNS_SQL = (
+    "select id, kind, status, started_at, finished_at, file_name, size_bytes, sha256, alembic_revision, "
+    "tables_count, rows_count, details, error, environment from ops_backup_runs order by finished_at desc"
+    " limit :n"
+)
 
 
 def _last(ctx: Ctx, kind: str) -> BackupRunOut | None:
