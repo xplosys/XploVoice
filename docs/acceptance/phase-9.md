@@ -53,3 +53,12 @@ report does not claim production readiness or HIPAA compliance: the
 
 Checked in Chromium with a synthetic dental clinic and a platform admin with two-factor. Screenshots are in the
 project files under `demo/phase-9/`.
+
+| Screenshot | What it shows |
+|---|---|
+| `01-analytics-voice-quality.png` | Analytics voice quality: p95 against the 1.5 s target, per-agent bars with the target marked, slowest stage |
+| `02-call-quality-slow-agent.png` | A call over target scored *fair* with the reason, a barge-in and per-turn timings |
+| `03-call-quality-front-desk.png` | A call within target |
+| `04-admin-operations-before-run.png` | The admin Operations page: environment, signing, last backup and drill |
+| `05-admin-operations-readiness-run.png` | Readiness checks run with a reason (development defaults show as warnings), backup and drill with six checks |
+| `06-admin-operations-audit-chain-verified.png` | Audit chain verification result |
