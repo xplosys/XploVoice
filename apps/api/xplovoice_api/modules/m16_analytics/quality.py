@@ -155,23 +155,32 @@ _REPLIES = (
 )
 
 
+# Built once from fixed fragments; no user input reaches these strings (parameters are bound).
+_PCT = (
+    "percentile_disc(0.5) within group (order by audible) as p50, "
+    "percentile_disc(0.95) within group (order by audible) as p95"
+)
+_WITHIN = "round(100.0 * count(*) filter (where audible <= :target) / nullif(count(audible), 0), 1) as within"
+_TOTAL_SQL = (
+    f"with r as ({_REPLIES}) select count(*) as replies, count(distinct call_id) as calls, {_PCT}, {_WITHIN}, "  # noqa: S608
+    "percentile_disc(0.95) within group (order by stt) as stt95, "
+    "percentile_disc(0.95) within group (order by llm) as llm95, "
+    "percentile_disc(0.95) within group (order by tts) as tts95 from r"
+)
+_PER_AGENT_SQL = (
+    f"with r as ({_REPLIES}) select agent_id, count(*) as replies, {_PCT}, {_WITHIN} from r group by agent_id"  # noqa: S608
+)
+_BY_LANGUAGE_SQL = (
+    f"with r as ({_REPLIES}) select language, count(*) as replies, "  # noqa: S608
+    "percentile_disc(0.95) within group (order by audible) as p95 from r group by language order by 2 desc"
+)
+
+
 def overview(session: Session, *, since: Any, days: int, target_ms: int) -> VoiceQualityOut:
     p = {"since": since, "target": target_ms}
 
-    def pct(col: str) -> str:
-        return f"percentile_disc(0.5) within group (order by {col}) as p50, " + (
-            f"percentile_disc(0.95) within group (order by {col}) as p95"
-        )
-
     tot = session.execute(
-        text(
-            f"with r as ({_REPLIES}) select count(*) as replies, count(distinct call_id) as calls, "  # noqa: S608
-            f"{pct('audible')}, "
-            "round(100.0 * count(*) filter (where audible <= :target) / nullif(count(audible), 0), 1) "
-            "as within, percentile_disc(0.95) within group (order by stt) as stt95, "
-            "percentile_disc(0.95) within group (order by llm) as llm95, "
-            "percentile_disc(0.95) within group (order by tts) as tts95 from r"
-        ),
+        text(_TOTAL_SQL),
         p,
     ).one()
     calls = session.execute(
@@ -191,11 +200,7 @@ def overview(session: Session, *, since: Any, days: int, target_ms: int) -> Voic
     per_agent = {
         str(r.agent_id): r
         for r in session.execute(
-            text(
-                f"with r as ({_REPLIES}) select agent_id, count(*) as replies, {pct('audible')}, "  # noqa: S608
-                "round(100.0 * count(*) filter (where audible <= :target) / nullif(count(audible), 0), 1) as within "
-                "from r group by agent_id"
-            ),
+            text(_PER_AGENT_SQL),
             p,
         ).all()
     }
@@ -206,10 +211,7 @@ def overview(session: Session, *, since: Any, days: int, target_ms: int) -> Voic
             "p95_ms": int(r.p95) if r.p95 is not None else None,
         }
         for r in session.execute(
-            text(
-                f"with r as ({_REPLIES}) select language, count(*) as replies, "  # noqa: S608
-                "percentile_disc(0.95) within group (order by audible) as p95 from r group by language order by 2 desc"
-            ),
+            text(_BY_LANGUAGE_SQL),
             p,
         ).all()
     ]

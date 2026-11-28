@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -133,8 +134,15 @@ def _env_for(url: str) -> tuple[str, dict[str, str]]:
     return u.set(drivername="postgresql", password=None).render_as_string(hide_password=False), env
 
 
+PG_MAJOR = 16  # the server version the stack pins (pgvector/pgvector:pg16)
+
+
 def _tool(name: str) -> str:
-    path = shutil.which(name)
+    """The PostgreSQL 16 client when it is installed next to other versions (Debian and Ubuntu keep each major
+    version in /usr/lib/postgresql/<n>/bin). A newer pg_dump writes settings a 16 server refuses on restore,
+    such as transaction_timeout in 17, so the drill must use the matching client."""
+    versioned = Path(f"/usr/lib/postgresql/{PG_MAJOR}/bin/{name}")
+    path = str(versioned) if versioned.exists() else shutil.which(name)
     if not path:
         raise BackupError(f"{name} is not installed")
     return path
@@ -215,7 +223,7 @@ def create_backup(settings: Settings | None = None) -> BackupResult:
     key = key_from(settings)
     out_dir = Path(settings.backup_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(out_dir, 0o700)
+    os.chmod(out_dir, stat.S_IRWXU)  # owner only
     name = f"xplovoice-{started.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:6]}{SUFFIX}"
     path = out_dir / name
     try:
@@ -329,8 +337,7 @@ def verify_backup(path: Path | None = None, settings: Settings | None = None) ->
     scratch = f"xv_restore_drill_{uuid.uuid4().hex[:10]}"
     admin = make_url(settings.restore_admin_url)
     scratch_url = admin.set(database=scratch).render_as_string(hide_password=False)
-    tmp = tempfile.mkdtemp(prefix="xv-restore-")
-    os.chmod(tmp, 0o700)
+    tmp = tempfile.mkdtemp(prefix="xv-restore-")  # created owner-only (0700)
     created = False
     try:
         dump = Path(tmp) / "restore.dump"

@@ -35,6 +35,8 @@ jobs:
       - run: uv sync --frozen
       - name: Lint
         run: uv run ruff check . && uv run ruff format --check .
+      - name: PostgreSQL 16 client (backup and restore drill tests; the runner's default client is newer)
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends postgresql-client-16
       - name: Create database roles
         env:
           PGPASSWORD: postgres-ci-only

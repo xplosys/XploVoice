@@ -100,14 +100,14 @@ _BACKUP_COLS = (
     "id, kind, status, started_at, finished_at, file_name, size_bytes, sha256, alembic_revision, tables_count, "
     "rows_count, details, error, environment"
 )
+# Fixed column list, no user input.
+_LAST_RUN_SQL = f"select {_BACKUP_COLS} from ops_backup_runs where kind = :k order by finished_at desc limit 1"  # noqa: S608
+_RUNS_SQL = f"select {_BACKUP_COLS} from ops_backup_runs order by finished_at desc limit :n"  # noqa: S608
 
 
 def _last(ctx: Ctx, kind: str) -> BackupRunOut | None:
     r = ctx.session.execute(
-        text(
-            f"select {_BACKUP_COLS} from ops_backup_runs where kind = :k "  # noqa: S608 - fixed columns
-            "order by finished_at desc limit 1"
-        ),
+        text(_LAST_RUN_SQL),
         {"k": kind},
     ).first()
     return BackupRunOut.model_validate(r, from_attributes=True) if r else None
@@ -181,7 +181,7 @@ def list_readiness(ctx: Ctx = Depends(platform_admin), limit: int = Query(20, ge
 @router.get("/backups", response_model=list[BackupRunOut])
 def list_backups(ctx: Ctx = Depends(platform_admin), limit: int = Query(30, ge=1, le=200)) -> list[BackupRunOut]:
     rows = ctx.session.execute(
-        text(f"select {_BACKUP_COLS} from ops_backup_runs order by finished_at desc limit :n"),  # noqa: S608
+        text(_RUNS_SQL),
         {"n": limit},
     ).all()
     _log(ctx, "admin.backups_listed")
