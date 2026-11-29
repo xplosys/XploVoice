@@ -217,6 +217,46 @@ def test_sarvam_v4_flash_refuses_v3_voice_and_overlong_text_without_calling(tran
     assert seen == []
 
 
+def test_sarvam_bulbul_v3_request_sends_a_documented_speaker(transport):
+    seen, h = transport
+    h["fn"] = lambda r: httpx.Response(200, json={"request_id": "r", "audios": [base64.b64encode(wav(0.1)).decode()]})
+    ep = Endpoint("https://sv.example", "s")
+    asyncio.run(SarvamTTS().synthesize(ep, model="bulbul:v3", text="Namaste", voice=None, language="hi-IN"))
+    asyncio.run(SarvamTTS().synthesize(ep, model="bulbul:v3", text="Namaste", voice="Ritu", language="hi-IN"))
+    first, second = (json.loads(r.content) for r in seen)
+    assert first["model"] == "bulbul:v3" and first["speaker"] == "shubh" and first["language_code"] == "hi-IN"
+    assert first["speech_sample_rate"] == 16000 and first["output_audio_codec"] == "wav"
+    assert second["speaker"] == "ritu"  # speaker ids are lowercase and case-sensitive
+    with pytest.raises(ProviderError) as e:
+        asyncio.run(SarvamTTS().synthesize(ep, model="bulbul:v3", text="Hi", voice="shubh_enhi_ads", language=None))
+    assert "v4-flash voice" in str(e.value) and not e.value.retryable and len(seen) == 2
+
+
+def test_sarvam_400_names_error_code_and_flags_an_undocumented_model_without_echoing_text(transport):
+    _, h = transport
+    h["fn"] = lambda r: httpx.Response(
+        400,
+        json={
+            "error": {"message": "secret caller words", "code": "invalid_request_error", "request_id": "20261129_ab"}
+        },
+    )
+    with pytest.raises(ProviderError) as e:
+        asyncio.run(
+            SarvamTTS().synthesize(
+                Endpoint("https://sv.example", "s"),
+                model="bulbul:v2",
+                text="secret caller words",
+                voice=None,
+                language="hi-IN",
+            )
+        )
+    msg = str(e.value)
+    assert msg.startswith("sarvam-tts: request rejected (400)") and "code invalid_request_error" in msg
+    assert "request_id 20261129_ab" in msg and "'bulbul:v2' is not a model Sarvam documents" in msg
+    assert "bulbul:v3 or bulbul:v4-flash" in msg and "secret" not in msg
+    assert e.value.status == 400 and not e.value.retryable and not e.value.availability
+
+
 @pytest.mark.parametrize(
     ("code", "availability", "retryable"),
     [(401, False, False), (429, False, True), (503, True, True), (400, False, False)],

@@ -24,6 +24,11 @@ _spec = importlib.util.spec_from_file_location(
 )
 SEED = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(SEED)  # type: ignore[union-attr]
+_spec3 = importlib.util.spec_from_file_location(
+    "seed_0011", pathlib.Path(__file__).parents[1] / "migrations/versions/0011_sarvam_bulbul_v3.py"
+)
+SEED_V3 = importlib.util.module_from_spec(_spec3)
+_spec3.loader.exec_module(SEED_V3)  # type: ignore[union-attr]
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +36,7 @@ def bulbul(owner_engine):
     s = get_settings()
     saved = dict(s.provider_keys)
     with owner_engine.begin() as c:
+        c.execute(text(SEED_V3.SEED))
         c.execute(text(SEED.SEED))  # conftest resets the catalog to the mock seed before each test
     yield
     s.provider_keys.clear()
@@ -111,3 +117,13 @@ def test_hinglish_agents_can_route_to_bulbul_but_unsupported_languages_are_skipp
         check = client.get("/v1/ai/routes/tts/check", params={"language": lang}, headers=auth(t)).json()
         reasons = [s["reason"] for s in check["skipped"]]
         assert ok == (not any("does not support" in x for x in reasons)), (lang, reasons)
+
+
+def test_catalog_lists_bulbul_v3_with_its_own_documented_speakers(client):
+    t = register(client)
+    cat = {p["key"]: p for p in client.get("/v1/ai/catalog", headers=auth(t)).json()}
+    models = {m["model_key"]: m for m in cat["sarvam"]["models"]}
+    assert set(models) >= {"bulbul:v3", "bulbul:v4-flash"}
+    v3 = [v["id"] for v in models["bulbul:v3"]["voices"]]
+    assert v3[0] == "shubh" and len(v3) == 37 and not any("_" in v for v in v3)  # never v4 personas
+    assert models["bulbul:v3"]["prices"] == []

@@ -4,7 +4,7 @@
 
 Synthetic data only. No PHI. Each automated case names the pytest test that checks it (`apps/api/tests`); manual cases are run in the browser.
 
-29 test cases.
+32 test cases.
 
 | ID | Area | Test case | Preconditions | Steps | Expected result | Type / automated test |
 |---|---|---|---|---|---|---|
@@ -37,3 +37,6 @@ Synthetic data only. No PHI. Each automated case names the pytest test that chec
 | TC-P2-27 | Routing | Bulbul V4 Flash on the managed Sarvam key | Route to Bulbul V4 Flash | Check the route, add the key, run the speech playground | Awaiting configuration without the key; with it, Sarvam called with the key and characters metered | Auto: test_bulbul_route_uses_managed_key_from_settings_and_meters_characters |
 | TC-P2-28 | Routing | Hinglish agents can use Bulbul V4 Flash | Route to Bulbul V4 Flash | Check the route for hi-Latn-IN and fr-FR | Hinglish usable; French skipped with reason | Auto: test_hinglish_agents_can_route_to_bulbul_but_unsupported_languages_are_skipped |
 | TC-P2-29 | Live (manual) | Bulbul V4 Flash with a real Sarvam key | Sarvam key, route to Bulbul V4 Flash | Speak a Hindi and a Hinglish sentence in the playground, then place a browser test call | Natural speech in the chosen voice; call plays it without gaps | Manual |
+| TC-P2-30 | Adapters | Sarvam Bulbul v3 sends a documented speaker | Simulated reply | Synthesize with no voice, with "Ritu", with a v4 persona | `shubh` by default, `ritu` lowercased; v4 persona refused before calling | Auto: test_sarvam_bulbul_v3_request_sends_a_documented_speaker |
+| TC-P2-31 | Adapters | Sarvam 400 is explained | Simulated 400 for `bulbul:v2` | Synthesize | Error names Sarvam's code and request id and says to use bulbul:v3 or bulbul:v4-flash; request text never shown | Auto: test_sarvam_400_names_error_code_and_flags_an_undocumented_model_without_echoing_text |
+| TC-P2-32 | Catalog | Bulbul v3 listed with its own speakers | Migration 0011 | Open AI providers | 37 v3 speakers, no v4 personas, no price | Auto: test_catalog_lists_bulbul_v3_with_its_own_documented_speakers |
