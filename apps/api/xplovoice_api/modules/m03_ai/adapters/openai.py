@@ -105,6 +105,18 @@ class OpenAIChat(LLMAdapter):
         return r.is_success
 
 
+AUDIO_EXTENSIONS = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/flac": "flac",
+}
+
+
 class OpenAITranscribe(STTAdapter):
     async def transcribe(self, ep: Endpoint, *, model: str, audio: bytes, mime: str, language: str | None) -> STTResult:
         data = {"model": model, "response_format": "verbose_json"}
@@ -115,7 +127,8 @@ class OpenAITranscribe(STTAdapter):
                 f"{ep.base_url}/audio/transcriptions",
                 headers=_headers(ep),
                 data=data,
-                files={"file": ("audio", audio, mime)},
+                # Groq (and other OpenAI-compatible hosts) pick the decoder from the file extension.
+                files={"file": (f"audio.{AUDIO_EXTENSIONS.get(mime.split(';')[0].strip(), 'wav')}", audio, mime)},
             )
         except httpx.TransportError as e:
             raise ProviderError(f"openai-stt: connection failed ({type(e).__name__})") from None
