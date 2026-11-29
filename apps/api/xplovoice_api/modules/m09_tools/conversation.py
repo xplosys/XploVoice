@@ -33,6 +33,26 @@ TOOL_LABELS = {
     "send_sms_confirmation": "Sending a confirmation",
 }
 
+# What a finished tool may show the person testing the agent (live voice in the AI playground, the test call page):
+# references and times only. Never the customer's name, phone number or email, which stay in the tool result.
+_DETAIL_KEYS = {
+    "book_appointment": ("id", "reference", "calendar", "start", "say"),
+    "reschedule_appointment": ("id", "reference", "calendar", "start", "say"),
+    "cancel_appointment": ("reference",),
+    "create_lead": ("lead_id", "qualification_score", "callback_scheduled"),
+    "create_ticket": ("ticket_id", "reference", "priority"),
+}
+
+
+def tool_detail(name: str, status: str, result: Any) -> dict[str, Any] | None:
+    """A short, safe summary of what a tool created or changed, for the on-screen confirmation. None when there is
+    nothing to confirm (the tool failed, is waiting for approval, or only reads)."""
+    keys = _DETAIL_KEYS.get(name)
+    if not keys or status != "succeeded" or not isinstance(result, dict):
+        return None
+    out = {k: result[k] for k in keys if result.get(k) is not None}
+    return out or None
+
 
 @dataclass
 class Turn:
@@ -120,7 +140,10 @@ async def respond(
                 business_name=turn.business_name,
             )
             used.append({"name": c.name, "status": out.status, "execution_id": str(out.execution_id or "")})
-            yield {"tool": {"name": c.name, "label": label, "status": out.status}}
+            done = {"name": c.name, "label": label, "status": out.status}
+            if detail := tool_detail(c.name, out.status, out.result):
+                done["detail"] = detail
+            yield {"tool": done}
             msgs.append(ChatMessage("tool", json.dumps(out.result, default=str)[:4000], tool_call_id=c.id))
         for c in calls[4:]:  # more than four in one go: refuse the rest so the model asks again
             msgs.append(ChatMessage("tool", json.dumps({"ok": False, "error": "too_many_tools"}), tool_call_id=c.id))

@@ -470,11 +470,53 @@ def test_tools_during_a_voice_call_go_through_the_worker_api(client, owner_engin
         ("book_appointment", "running"),
         ("book_appointment", "succeeded"),
     ]
+    # the finished booking carries a short confirmation for the browser (live voice panel), without the caller's name
+    booked = tool_evs[-1]["detail"]
+    assert booked["reference"] and booked["start"] and booked["say"] and "Kiran" not in json.dumps(tool_evs)
+    assert ["detail" in e for e in tool_evs] == [False, False, False, True]
     assert evs[-1]["done"] is True and any("t" in e for e in evs)
     appt = client.get("/v1/appointments", headers=h(t)).json()[0]
     assert appt["source"] == "call" and appt["call_id"] == call_id
     events = {e["type"] for e in client.get(f"/v1/calls/{call_id}", headers=h(t)).json()["events"]}
     assert "tools.used" in events
+
+    assert appt["reference"] == booked["reference"] and appt["id"] == booked["id"]
+
+
+def test_tool_detail_confirms_what_was_created_and_never_contact_details():
+    from xplovoice_api.modules.m09_tools.conversation import tool_detail
+
+    appt = {
+        "ok": True,
+        "booked": True,
+        "id": "a1",
+        "reference": "AP-1",
+        "calendar": "Main",
+        "start": "2026-12-04T10:00",
+        "say": "Friday at 10 AM",
+        "status": "booked",
+        "customer_name": "Asha Rao",
+    }
+    assert tool_detail("book_appointment", "succeeded", appt) == {
+        "id": "a1",
+        "reference": "AP-1",
+        "calendar": "Main",
+        "start": "2026-12-04T10:00",
+        "say": "Friday at 10 AM",
+    }
+    lead = {"ok": True, "lead_created": True, "lead_id": "l1", "qualification_score": 25, "callback_scheduled": True}
+    assert tool_detail("create_lead", "succeeded", lead) == {
+        "lead_id": "l1",
+        "qualification_score": 25,
+        "callback_scheduled": True,
+    }
+    assert tool_detail(
+        "create_ticket", "succeeded", {"ticket_id": "t1", "reference": "TK-1", "priority": "high", "name": "Neel"}
+    ) == {"ticket_id": "t1", "reference": "TK-1", "priority": "high"}
+    assert tool_detail("book_appointment", "pending_approval", appt) is None  # nothing was created yet
+    assert tool_detail("book_appointment", "failed", {"error": "x"}) is None
+    assert tool_detail("check_availability", "succeeded", {"slots": []}) is None  # reads only
+    assert tool_detail("create_lead", "succeeded", "not a dict") is None
 
 
 # ================================================================================================ M11 workflows
