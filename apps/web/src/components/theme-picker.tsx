@@ -1,9 +1,9 @@
 // XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 "use client";
-import { Check, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Check, Moon, Palette, Sun } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
-import { applyAppearance, DARK_THEMES, DEFAULT_THEME, MODE_KEY, THEME_KEY, type Mode } from "@/lib/theme";
+import { applyAppearance, DARK_THEMES, DEFAULT_MODE, DEFAULT_THEME, MODE_KEY, THEME_KEY, toMode, type Mode } from "@/lib/theme";
 
 function read(key: string, fallback: string) {
   try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; }
@@ -13,29 +13,23 @@ function write(key: string, value: string) {
 }
 
 const MODES: { id: Mode; label: string; Icon: typeof Sun }[] = [
-  { id: "light", label: "Light", Icon: Sun }, { id: "dark", label: "Dark", Icon: Moon }, { id: "system", label: "System", Icon: Monitor },
+  { id: "light", label: "Light", Icon: Sun }, { id: "dark", label: "Dark", Icon: Moon },
 ];
 
-/** Header button that opens the appearance menu: light, dark or system mode, and the dark theme. */
+/** Header button that opens the appearance menu: light or dark mode, and the dark theme. */
 export function ThemePicker() {
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<Mode>("light");
+  const [mode, setMode] = useState<Mode>(DEFAULT_MODE);
   const [theme, setTheme] = useState(DEFAULT_THEME);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setMode(read(MODE_KEY, "light") as Mode);
+    const stored = read(MODE_KEY, DEFAULT_MODE);
+    const m = toMode(stored);
+    if (stored !== m) write(MODE_KEY, m); // the retired "system" value becomes light
+    setMode(m);
     setTheme(read(THEME_KEY, DEFAULT_THEME));
   }, []);
-
-  // Follow the operating system while in System mode.
-  useEffect(() => {
-    if (mode !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const on = () => applyAppearance("system", theme);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, [mode, theme]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,7 +56,7 @@ export function ThemePicker() {
         <div role="dialog" aria-label="Appearance"
           className="xv-menu absolute right-0 z-50 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-4 shadow-lg">
           <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">Mode</p>
-          <div role="radiogroup" aria-label="Mode" className="xv-segment mb-4 grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1">
+          <div role="radiogroup" aria-label="Mode" className="xv-segment mb-4 grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
             {MODES.map(({ id, label, Icon }) => (
               <button key={id} type="button" role="radio" aria-checked={mode === id} onClick={() => choose(id, theme)}
                 className={cn("flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-sm",
@@ -75,7 +69,7 @@ export function ThemePicker() {
           <div role="radiogroup" aria-label="Dark theme" className="grid grid-cols-2 gap-2">
             {DARK_THEMES.map((t) => (
               <button key={t.id} type="button" role="radio" aria-checked={theme === t.id}
-                onClick={() => choose(mode === "light" ? "dark" : mode, t.id)}
+                onClick={() => choose("dark", t.id)}
                 className={cn("xv-swatch relative flex h-12 items-end rounded-lg px-2.5 py-1.5 text-left text-sm font-semibold text-white",
                   theme === t.id && "ring-2 ring-brand-500 ring-offset-2")}
                 style={{ backgroundImage:
