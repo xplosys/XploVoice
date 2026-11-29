@@ -11,7 +11,7 @@ import type { ProviderLine } from "./voice-events";
 
 export type LiveVoiceAgent = {
   id: string; name: string; versionId: string; version: number; status: string; providers: ProviderLine[];
-  canBook: boolean; canLead: boolean;
+  canBook: boolean; canLead: boolean; warnings: string[];
 };
 
 /** Live voice in the AI playground: one button to talk to an agent from the browser and hear it answer. It is a
@@ -53,10 +53,15 @@ export function LiveVoice({ agents }: { agents: LiveVoiceAgent[] }) {
           <div className="flex flex-wrap gap-2 text-xs">
             <Badge tone={agent.canBook ? "green" : "slate"}>{agent.canBook ? "Can book appointments" : "Booking off"}</Badge>
             <Badge tone={agent.canLead ? "green" : "slate"}>{agent.canLead ? "Can create leads" : "Leads off"}</Badge>
-            {(!agent.canBook || !agent.canLead) && (
+            {(!agent.canBook || !agent.canLead) && agent.warnings.length === 0 && (
               <Link className="text-brand-700 underline" href={`/app/agents/${agent.id}`}>Turn on tools in the agent builder</Link>
             )}
           </div>
+          {agent.warnings.length > 0 && (
+            <ul className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+              {agent.warnings.map((w) => <li key={w}>{w}</li>)}
+            </ul>
+          )}
         </div>
         <div className="flex flex-col items-center gap-2">
           <button type="button" onClick={live ? hangUp : () => start(agent.id, { versionId: agent.versionId })}

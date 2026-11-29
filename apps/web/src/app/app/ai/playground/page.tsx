@@ -1,27 +1,33 @@
 // XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 import { redirect } from "next/navigation";
-import { api, type Agent } from "@/lib/api";
+import { api, type Agent, type AiProvider, type ToolInfo } from "@/lib/api";
 import { modelOptions } from "@/lib/agents";
 import { can, getMe } from "@/lib/me";
 import { Notice } from "@/components/ui";
 import { Playground } from "@/components/forms/ai-playground";
 import { LiveVoice, type LiveVoiceAgent } from "@/components/voice/live-voice";
-import { describeProviders } from "@/components/voice/voice-events";
+import { describeProviders, toolReadiness } from "@/components/voice/voice-events";
 
 export const metadata = { title: "AI playground · XploVoice" };
 
 /** Agents the live voice panel can call, with the models each will use. Empty when the member can't test calls. */
 async function liveAgents(): Promise<LiveVoiceAgent[]> {
-  const [agents, options] = await Promise.all([
+  const [agents, options, catalog, policies] = await Promise.all([
     api<Agent[]>("/v1/agents").catch(() => [] as Agent[]),
     modelOptions().catch(() => ({ llm: [], stt: [], tts: [] })),
+    api<AiProvider[]>("/v1/ai/catalog").catch(() => [] as AiProvider[]),
+    api<ToolInfo[]>("/v1/tools").catch(() => null),
   ]);
-  return agents.filter((a) => a.status !== "archived").map((a) => ({
-    id: a.id, name: a.name, versionId: a.version_id, version: a.version, status: a.status,
-    providers: describeProviders(a.config.ai, options),
-    canBook: a.config.tools.includes("book_appointment") && !!a.config.booking_calendar_id,
-    canLead: a.config.tools.includes("create_lead"),
-  }));
+  const functionCalling = new Map(catalog.flatMap((p) => p.models.map((m) => [m.id, m.function_calling] as const)));
+  return agents.filter((a) => a.status !== "archived").map((a) => {
+    const pin = a.config.ai.llm_model_id;
+    const llmModels = [...(pin ? [pin] : []), ...options.llm.map((m) => m.id)];
+    return {
+      id: a.id, name: a.name, versionId: a.version_id, version: a.version, status: a.status,
+      providers: describeProviders(a.config.ai, options),
+      ...toolReadiness(a.config, llmModels, functionCalling, policies),
+    };
+  });
 }
 
 export default async function PlaygroundPage() {

@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyVoiceEvent, confirmationFor, describeProviders, EMPTY_TRANSCRIPT, parseVoiceEvent, type Transcript, type VoiceEvent,
+  applyVoiceEvent, confirmationFor, describeProviders, EMPTY_TRANSCRIPT, parseVoiceEvent, toolReadiness, type Transcript,
+  type VoiceEvent,
 } from "./voice-events.ts";
 
 const enc = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
@@ -97,4 +98,34 @@ test("describes the pinned model, else the first route, with the voice", () => {
   ]);
   const none = describeProviders({ llm_model_id: null, stt_model_id: null, tts_model_id: null, voice: null }, routes);
   assert.equal(none[2].label, "No model routed");
+});
+
+test("a tools-unavailable notice is shown once, with the reasons", () => {
+  const raw = { type: "notice", code: "tools_unavailable", message: "Nothing was saved.", reasons: ["OpenAI · gpt: no function calling", 3] };
+  const ev = parseVoiceEvent(enc(raw), "xv");
+  assert.deepEqual(ev, { type: "notice", code: "tools_unavailable", message: "Nothing was saved.",
+    reasons: ["OpenAI · gpt: no function calling"] });
+  const t = run([ev!, ev!]);
+  assert.equal(t.confirmations.length, 1);
+  assert.deepEqual([t.confirmations[0].title, t.confirmations[0].tone], ["Nothing was booked or saved", "red"]);
+  assert.match(t.confirmations[0].text, /no function calling/);
+  assert.equal(parseVoiceEvent(enc({ type: "notice", code: "x" }), "xv"), null);
+});
+
+test("tool readiness explains why booking or leads won't work", () => {
+  const fc = new Map([["gpt", false], ["claude", true]]);
+  const agent = { tools: ["book_appointment", "create_lead"], booking_calendar_id: "cal" };
+  assert.deepEqual(toolReadiness(agent, ["claude"], fc, []), { canBook: true, canLead: true, warnings: [] });
+  const noFc = toolReadiness(agent, ["gpt"], fc, null);
+  assert.deepEqual([noFc.canBook, noFc.canLead], [false, false]);
+  assert.match(noFc.warnings[0], /function calling/);
+  const noCal = toolReadiness({ ...agent, booking_calendar_id: null }, ["claude"], fc, null);
+  assert.deepEqual([noCal.canBook, noCal.canLead], [false, true]);
+  assert.match(noCal.warnings[0], /booking calendar/);
+  const off = toolReadiness(agent, ["claude"], fc, [{ key: "create_lead", enabled: false, require_approval: false },
+    { key: "book_appointment", enabled: true, require_approval: true }]);
+  assert.deepEqual([off.canBook, off.canLead], [true, false]);
+  assert.equal(off.warnings.length, 2);
+  assert.match(off.warnings.join(" "), /turned off.*approve/s);
+  assert.deepEqual(toolReadiness({ tools: [], booking_calendar_id: null }, [], fc, null).warnings, []);
 });

@@ -455,7 +455,10 @@ class CallSession:
     async def _llm_clauses(self, m: TurnMetrics) -> AsyncIterator[str]:
         t = self.clock()
         loop = asyncio.get_running_loop()
-        info: dict = {"on_tool": lambda tool: loop.create_task(self.channel.send({"type": "tool", **tool}))}
+        info: dict = {
+            "on_tool": lambda tool: loop.create_task(self.channel.send({"type": "tool", **tool})),
+            "on_notice": lambda n: loop.create_task(self.channel.send({"type": "notice", **n})),
+        }
         splitter = ClauseSplitter()
         async for delta in self.backend.llm(list(self.messages), self.lang, self._req("llm"), info):
             if m.llm_first_token_ms is None:

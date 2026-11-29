@@ -446,6 +446,34 @@ def test_mock_model_without_tool_support_still_answers(client, owner_engine):
         as_owner(owner_engine, "update ai_models set function_calling = true where model_key = 'mock-chat'")
 
 
+def test_voice_call_says_when_tools_are_unavailable_and_books_nothing(client, owner_engine, redis_client):  # noqa: F811
+    # Reported from live voice: the agent "booked" but nothing reached Appointments, because the routed LLM had
+    # function calling off. The turn still answers, but now tells the browser why and tells the model not to claim it.
+    t = register(client)
+    cal = calendar(client, t)
+    a = agent(client, t, owner_engine, tools=["check_availability", "book_appointment"], booking_calendar_id=cal["id"])
+    call_id = client.post("/v1/voice/sessions", headers=h(t), json={"agent_id": a["id"]}).json()["call_id"]
+    hdr = WK | {"Authorization": f"Bearer {job_token(redis_client, call_id)}"}
+    client.post(f"/internal/v1/calls/{call_id}/bootstrap", headers=hdr, json={"worker_id": "w1"})
+    body = {
+        "request_id": "turn-0001",
+        "language": "en-IN",
+        "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Book me in, I'm Kiran"}],
+    }
+    as_owner(owner_engine, "update ai_models set function_calling = false where model_key = 'mock-chat'")
+    try:
+        with client.stream("POST", f"/internal/v1/calls/{call_id}/llm", headers=hdr, json=body) as r:
+            evs = [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
+    finally:
+        as_owner(owner_engine, "update ai_models set function_calling = true where model_key = 'mock-chat'")
+    notices = [e["notice"] for e in evs if "notice" in e]
+    assert len(notices) == 1 and notices[0]["code"] == "tools_unavailable"
+    assert "function calling" in notices[0]["message"]
+    assert any("no function calling" in x for x in notices[0]["reasons"])
+    assert not any("tool" in e for e in evs) and evs[-1]["done"] is True and any("t" in e for e in evs)
+    assert client.get("/v1/appointments", headers=h(t)).json() == []
+
+
 def test_tools_during_a_voice_call_go_through_the_worker_api(client, owner_engine, redis_client):  # noqa: F811
     t = register(client)
     cal = calendar(client, t)
