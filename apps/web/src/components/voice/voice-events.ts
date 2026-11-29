@@ -11,6 +11,7 @@ export type VoiceEvent =
   | { type: "state"; state: string }
   | { type: "transcript"; speaker: "caller" | "agent"; text: string }
   | { type: "tool"; name: string; label: string; status: string; detail?: ToolDetail }
+  | { type: "notice"; code: string; message: string; reasons: string[] }
   | { type: "ended"; reason?: string };
 
 /** Something the agent created or changed during the conversation, shown under the transcript. */
@@ -47,6 +48,11 @@ export function parseVoiceEvent(payload: Uint8Array, topic?: string): VoiceEvent
       const d = ev.detail;
       return { type: "tool", name, label, status, ...(d && typeof d === "object" ? { detail: d as ToolDetail } : {}) };
     }
+    case "notice": {
+      const code = s("code"), message = s("message");
+      const reasons = Array.isArray(ev.reasons) ? ev.reasons.filter((r): r is string => typeof r === "string") : [];
+      return code && message ? { type: "notice", code, message, reasons } : null;
+    }
     case "ended":
       return { type: "ended", reason: s("reason") };
     default:
@@ -76,10 +82,21 @@ export function applyVoiceEvent(t: Transcript, ev: VoiceEvent): Transcript {
       const c = confirmationFor(ev, t.confirmations.length);
       return { ...t, lines: [...closeAll(t.lines), line], confirmations: c ? [...t.confirmations, c] : t.confirmations };
     }
+    case "notice": {
+      // shown once per kind of problem, however many turns hit it
+      const key = `notice:${ev.code}`;
+      if (t.confirmations.some((c) => c.key === key)) return t;
+      const why = ev.reasons.length ? ` (${ev.reasons.join("; ")})` : "";
+      const c: Confirmation = { key, title: NOTICE_TITLE[ev.code] ?? "Note", text: `${ev.message}${why}`, tone: "red",
+        ...(ev.code === "tools_unavailable" ? { href: "/admin/ai" } : {}) };
+      return { ...t, confirmations: [...t.confirmations, c] };
+    }
     case "ended":
       return { ...t, ended: true, endReason: ev.reason };
   }
 }
+
+const NOTICE_TITLE: Record<string, string> = { tools_unavailable: "Nothing was booked or saved" };
 
 const str = (v: unknown) => (v === undefined || v === null ? "" : String(v));
 
@@ -147,4 +164,40 @@ export function describeProviders(
     if (kind === "tts" && ai.voice) label += `, voice ${ai.voice}`;
     return { kind, title: KIND_TITLE[kind], label, pinned };
   });
+}
+
+export type ToolPolicy = { key: string; enabled: boolean; require_approval: boolean };
+export type ToolReadiness = { canBook: boolean; canLead: boolean; warnings: string[] };
+
+/** Before a live test: can this agent actually book and save leads? Each reason it can't would otherwise only show
+ * up as an appointment missing from the calendar. `llmModels` are the models the agent may use (its pin, then the
+ * routes); `functionCalling` says which of them can call tools; `policies` is null when the member can't see them. */
+export function toolReadiness(
+  agent: { tools: string[]; booking_calendar_id: string | null },
+  llmModels: string[],
+  functionCalling: Map<string, boolean>,
+  policies: ToolPolicy[] | null,
+): ToolReadiness {
+  const warnings: string[] = [];
+  const policy = new Map((policies ?? []).map((p) => [p.key, p]));
+  const on = (key: string) => agent.tools.includes(key) && policy.get(key)?.enabled !== false;
+  for (const [key, name] of [["book_appointment", "Book appointment"], ["create_lead", "Capture a lead"]] as const) {
+    if (agent.tools.includes(key) && policy.get(key)?.enabled === false) {
+      warnings.push(`${name} is turned off for your organisation in Tools.`);
+    }
+  }
+  let canBook = on("book_appointment") && !!agent.booking_calendar_id;
+  let canLead = on("create_lead");
+  if (agent.tools.includes("book_appointment") && !agent.booking_calendar_id) {
+    warnings.push("Booking needs a booking calendar chosen in the agent builder.");
+  }
+  if ((canBook || canLead) && !llmModels.some((m) => functionCalling.get(m))) {
+    warnings.push("None of this agent's language models can call tools, so it can't book or save leads. "
+      + "Turn on function calling for the model in the admin AI catalog, or route an LLM that supports it.");
+    canBook = false; canLead = false;
+  }
+  if (canBook && policy.get("book_appointment")?.require_approval) {
+    warnings.push("Bookings wait for a person to approve them in Tools before they appear in Appointments.");
+  }
+  return { canBook, canLead, warnings };
 }

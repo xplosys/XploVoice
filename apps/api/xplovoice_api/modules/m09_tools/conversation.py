@@ -22,6 +22,19 @@ from ..m12_knowledge.service import reference_block, search
 from . import gateway as tools
 
 MAX_TOOL_ROUNDS = 3  # then the model must answer in words
+
+# When no routed language model can call tools, the agent answers without them. It is told so, and the person
+# testing is told why (live voice and the test call page show this notice), instead of a booking that never happened.
+NO_TOOLS_NOTE = (
+    "You cannot book, change or cancel appointments, save leads, create tickets or take any other action on this "
+    "call, because those tools are unavailable right now. Never say or imply that you did. If the caller asks for "
+    "one, say you have noted the request and the team will follow up."
+)
+NO_TOOLS_MESSAGE = (
+    "The agent could not use its tools (booking, leads, tickets), so nothing was saved. None of the routed "
+    "language models can call tools: turn on function calling for the model in the admin AI catalog, or route an "
+    "LLM that supports it."
+)
 TOOL_LABELS = {
     "check_availability": "Checking availability",
     "book_appointment": "Booking the appointment",
@@ -118,11 +131,16 @@ async def respond(
                 else:
                     said.append(ev)
                     yield {"t": ev}
-        except gateway.NoProviderAvailableError:
+        except gateway.NoProviderAvailableError as e:
             if not specs or said or calls:
                 raise
             offered = []  # no model that can use tools is reachable: answer without them rather than fail
             turn.info["tools_unavailable"] = True
+            # ...but never let the agent say it booked or saved something it could not (seen in live voice tests)
+            msgs.insert(head, ChatMessage("system", NO_TOOLS_NOTE))
+            reasons = [f"{k.provider} · {k.model}: {k.reason}" for k in e.skipped]
+            reasons += [f"{a.provider} · {a.model}: {a.outcome}" for a in e.attempts]
+            yield {"notice": {"code": "tools_unavailable", "message": NO_TOOLS_MESSAGE, "reasons": reasons[:5]}}
             continue
         if not calls:
             return

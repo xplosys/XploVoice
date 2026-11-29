@@ -269,3 +269,31 @@ def test_agent_fallback_message_replaces_the_default():
         be, [silence(1500), tone(800), silence(5000)], b=boot(messages={"unavailable": "Our line is busy."})
     )
     assert reason == "no_provider" and agent_lines(be)[-1]["text"] == "Our line is busy."
+
+
+def test_backend_passes_tool_events_and_notices_to_the_session():
+    """The worker's SSE reader hands tool progress and notices (such as tools being unavailable) to the session,
+    which forwards them to the browser as data messages."""
+    import httpx
+
+    from xplovoice_engine.backend import HttpBackend
+
+    sse = (
+        'data: {"t": "One moment."}\n\n'
+        'data: {"tool": {"name": "book_appointment", "label": "Booking", "status": "succeeded"}}\n\n'
+        'data: {"notice": {"code": "tools_unavailable", "message": "x"}}\n\n'
+        'data: {"done": true, "provider": "Mock", "model": "mock-chat"}\n\n'
+    )
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=sse))
+
+    async def go():
+        b = HttpBackend("http://api", "k", "c1", "tok", transport=transport)
+        tools, notices = [], []
+        info = {"on_tool": tools.append, "on_notice": notices.append}
+        said = [t async for t in b.llm([], "en-IN", "r1", info)]
+        await b.aclose()
+        return said, tools, notices, info
+
+    said, tools, notices, info = asyncio.run(go())
+    assert said == ["One moment."] and tools[0]["status"] == "succeeded"
+    assert notices == [{"code": "tools_unavailable", "message": "x"}] and info["provider"] == "Mock"
