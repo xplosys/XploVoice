@@ -160,14 +160,19 @@ def _lead(s: Session, c: ToolContext, a: LeadIn) -> dict[str, Any]:
         timeline=a.timeline,
         callback_at=when,
     )
-    return {"lead_created": True, "qualification_score": lead.score, "callback_scheduled": fu is not None}
+    return {
+        "lead_created": True,
+        "lead_id": str(lead.id),
+        "qualification_score": lead.score,
+        "callback_scheduled": fu is not None,
+    }
 
 
 def _ticket(s: Session, c: ToolContext, a: TicketIn) -> dict[str, Any]:
     t = support.create_ticket(
         s, c.actor, subject=a.subject, description=a.description, priority=a.priority, name=a.name, phone_number=a.phone
     )
-    return {"ticket_created": True, "reference": t.reference, "priority": t.priority}
+    return {"ticket_created": True, "ticket_id": str(t.id), "reference": t.reference, "priority": t.priority}
 
 
 def _order(s: Session, c: ToolContext, a: OrderIn) -> dict[str, Any]:
