@@ -34,13 +34,57 @@ class SarvamSTT(STTAdapter):
         return STTResult(text=body.get("transcript", ""), language=body.get("language_code"), audio_seconds=seconds)
 
 
+# Bulbul text-to-speech (https://docs.sarvam.ai/api-reference/text-to-speech/convert). Languages the REST API
+# accepts; anything else (en-US, hi-Latn-IN, a bare "hi") is mapped onto one of these by its base language.
+TTS_LANGUAGES = ("bn-IN", "en-IN", "gu-IN", "hi-IN", "kn-IN", "ml-IN", "mr-IN", "od-IN", "pa-IN", "ta-IN", "te-IN")
+TTS_MAX_CHARS = 2500  # REST limit per request
+# Voice calls play 16 kHz mono; asking for it avoids a resample. WAV is also the API's default codec.
+TTS_SAMPLE_RATE = 16000
+V4_FLASH = "bulbul:v4-flash"
+# Documented default persona for bulbul:v4-flash. The docs say to always send a speaker: names from bulbul:v3
+# (e.g. "shubh") are not valid on v4 Flash, whose ids look like <name>_<language>_<style>.
+V4_FLASH_DEFAULT_SPEAKER = "shubh_enhi_ads"
+
+
+def tts_language(language: str | None) -> str:
+    if not language:
+        return "hi-IN"
+    if language in TTS_LANGUAGES:
+        return language
+    base_lang = language.split("-")[0].lower()
+    if base_lang == "or":  # ISO 639-1 for Odia; Sarvam uses "od-IN"
+        base_lang = "od"
+    return next((c for c in TTS_LANGUAGES if c.split("-")[0] == base_lang), "hi-IN")
+
+
 class SarvamTTS(TTSAdapter):
     async def synthesize(
         self, ep: Endpoint, *, model: str, text: str, voice: str | None, language: str | None
     ) -> TTSResult:
-        body: dict = {"text": text, "target_language_code": language or "hi-IN", "model": model}
-        if voice:
-            body["speaker"] = voice
+        if len(text) > TTS_MAX_CHARS:
+            raise ProviderError(
+                f"sarvam-tts: text is over {TTS_MAX_CHARS} characters", availability=False, retryable=False
+            )
+        v4 = model.startswith("bulbul:v4")
+        speaker = voice or (V4_FLASH_DEFAULT_SPEAKER if v4 else None)
+        if v4 and speaker and "_" not in speaker:
+            raise ProviderError(
+                f"sarvam-tts: '{speaker}' is a bulbul:v3 voice; choose a {model} voice",
+                availability=False,
+                retryable=False,
+            )
+        lang = tts_language(language)
+        body: dict = {
+            "text": text,
+            "language_code": lang,
+            # Older API versions named this field target_language_code; unknown fields are ignored by the API.
+            "target_language_code": lang,
+            "model": model,
+            "speech_sample_rate": TTS_SAMPLE_RATE,
+            "output_audio_codec": "wav",
+        }
+        if speaker:
+            body["speaker"] = speaker
         try:
             r = await http().post(f"{ep.base_url}/text-to-speech", headers=_headers(ep), json=body)
         except httpx.TransportError as e:

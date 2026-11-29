@@ -170,6 +170,53 @@ def test_sarvam_tts_decodes_base64_and_stt_meters_wav_length(transport):
     assert s.text == "नमस्ते" and abs(s.audio_seconds - 3.0) < 0.01
 
 
+def test_sarvam_bulbul_v4_flash_request_matches_documented_contract(transport):
+    seen, h = transport
+    h["fn"] = lambda r: httpx.Response(200, json={"request_id": "r1", "audios": [base64.b64encode(wav(0.2)).decode()]})
+    ep = Endpoint("https://sv.example", "sk-sarvam")
+    r = asyncio.run(
+        SarvamTTS().synthesize(
+            ep, model="bulbul:v4-flash", text="Aapka appointment confirm hai", voice=None, language="hi-Latn-IN"
+        )
+    )
+    assert r.mime == "audio/wav" and wav_seconds(r.audio) == 0.2 and r.characters == 29
+    req = seen[0]
+    assert req.method == "POST" and req.url.path == "/text-to-speech"
+    assert req.headers["api-subscription-key"] == "sk-sarvam" and "authorization" not in req.headers
+    body = json.loads(req.content)
+    assert body["model"] == "bulbul:v4-flash" and body["language_code"] == "hi-IN"  # Hinglish is sent as hi-IN
+    assert body["speaker"] == "shubh_enhi_ads"  # documented v4 Flash default, always sent
+    assert body["speech_sample_rate"] == 16000 and body["output_audio_codec"] == "wav"
+
+    asyncio.run(
+        SarvamTTS().synthesize(ep, model="bulbul:v4-flash", text="Hello", voice="simran_en_customer", language="en-US")
+    )
+    body = json.loads(seen[1].content)
+    assert body["speaker"] == "simran_en_customer" and body["language_code"] == "en-IN"
+
+
+@pytest.mark.parametrize(
+    ("language", "sent"),
+    [(None, "hi-IN"), ("ta-IN", "ta-IN"), ("te", "te-IN"), ("or-IN", "od-IN"), ("en-US", "en-IN"), ("fr-FR", "hi-IN")],
+)
+def test_sarvam_tts_language_is_one_the_api_accepts(language, sent):
+    from xplovoice_api.modules.m03_ai.adapters.sarvam import tts_language
+
+    assert tts_language(language) == sent
+
+
+def test_sarvam_v4_flash_refuses_v3_voice_and_overlong_text_without_calling(transport):
+    seen, _ = transport
+    ep = Endpoint("https://sv.example", "s")
+    with pytest.raises(ProviderError) as e:
+        asyncio.run(SarvamTTS().synthesize(ep, model="bulbul:v4-flash", text="Hi", voice="shubh", language="hi-IN"))
+    assert "v3 voice" in str(e.value) and not e.value.retryable and not e.value.availability
+    with pytest.raises(ProviderError) as e:
+        asyncio.run(SarvamTTS().synthesize(ep, model="bulbul:v4-flash", text="a" * 2501, voice=None, language="hi-IN"))
+    assert "2500" in str(e.value) and not e.value.retryable
+    assert seen == []
+
+
 @pytest.mark.parametrize(
     ("code", "availability", "retryable"),
     [(401, False, False), (429, False, True), (503, True, True), (400, False, False)],
