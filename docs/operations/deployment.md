@@ -42,7 +42,7 @@ The tag is then just a label, such as the short commit. The web image takes `XV_
    staging use `staging.env.example`. These files hold no secrets.
 4. **LiveKit.** `cp infra/env/livekit.production.yaml.example infra/env/livekit.production.yaml`; put the API key
    and secret in it (the same pair as `XV_LIVEKIT_API_KEY` and the `XV_LIVEKIT_API_SECRET` secret).
-5. **Secrets.** Create `infra/env/secrets/` (mode 700, owned by root) with one file per secret, mode 600. The list
+5. **Secrets.** Create `infra/env/secrets/` (mode 700, owned by root) with one file per secret, mode 600, owned by the container user that reads it (below). The list
    is at the top of `production.env.example`. Generate them on the server:
 
    ```
@@ -55,6 +55,16 @@ The tag is then just a label, such as the short commit. The web image takes `XV_
    Database passwords: one random password each for `postgres`, `xplovoice_owner`, `xplovoice_app` and
    `xplovoice_backup`, written into the four URL files. **Copy `XV_BACKUP_KEY` and `XV_ENCRYPTION_KEYS` to a
    password manager off the server**: without them backups cannot be read.
+
+   Docker Compose (without Swarm) mounts secret files with their owner and mode unchanged, and the app images run
+   as non-root users. Keep every file mode 600 but give it to the user that reads it, or the readiness checks fail
+   with `Permission denied: '/run/secrets/...'`:
+
+   ```
+   chown 10001:10001 XV_*                 # api, migrate, voice-worker and backup (user xplovoice in the image)
+   chown 472:root GRAFANA_ADMIN_PASSWORD  # grafana
+   chown 999:999 POSTGRES_PASSWORD        # postgres (only read when the database is first created)
+   ```
 6. **Database roles.** On first start `postgres-init.sql` creates the roles with development passwords. Change
    them to the generated ones before the first deploy:
 

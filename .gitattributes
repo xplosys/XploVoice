@@ -1,0 +1,9 @@
+# Scripts and configuration run on Linux servers and containers: keep LF line endings even on Windows checkouts
+# (a CRLF deploy.sh fails with "/usr/bin/env: 'bash\r'").
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sql text eol=lf
+*.env.example text eol=lf
+Caddyfile text eol=lf
+Dockerfile text eol=lf
