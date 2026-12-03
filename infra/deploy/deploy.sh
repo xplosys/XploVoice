@@ -81,8 +81,18 @@ for _ in $(seq 1 60); do
 done
 
 echo "== Smoke test"
-if "${COMPOSE[@]}" run --rm --no-deps api python -m xplovoice_api.ops smoke \
-  --api "https://$XV_API_HOST" --web "https://$XV_WEB_HOST"; then
+# On a first install (or new names) Caddy is still obtaining certificates for a minute or so: give it up to
+# three attempts, 30 s apart, before treating the release as broken.
+smoke() {
+  "${COMPOSE[@]}" run --rm --no-deps api python -m xplovoice_api.ops smoke \
+    --api "https://$XV_API_HOST" --web "https://$XV_WEB_HOST"
+}
+SMOKE_OK=false
+for attempt in 1 2 3; do
+  if smoke; then SMOKE_OK=true; break; fi
+  [ "$attempt" -lt 3 ] && { echo "Smoke test attempt $attempt failed; retrying in 30 s" >&2; sleep 30; }
+done
+if [ "$SMOKE_OK" = "true" ]; then
   echo "$TAG" > "$STATE"
   echo "Deployed $TAG to $ENV_NAME."
   exit 0
