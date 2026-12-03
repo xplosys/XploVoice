@@ -4,7 +4,8 @@
 #
 #   infra/deploy/deploy.sh <staging|production> <image-tag>
 #
-# 1. Pulls the tag and runs the readiness checks (preflight) with the new image against the live database.
+# 1. Pulls the tag (with XV_BUILD_ON_SERVER=true in the env file, builds it from this checkout instead) and runs
+#    the readiness checks (preflight) with the new image against the live database.
 #    Any blocking failure stops here, before anything changes.
 # 2. Takes an encrypted backup (the rollback point for data).
 # 3. Runs migrations, then restarts api, web and the voice worker on the new tag.
@@ -30,7 +31,14 @@ PREVIOUS="$(cat "$STATE" 2>/dev/null || true)"
 echo "Deploying $TAG to $ENV_NAME (previous: ${PREVIOUS:-none})"
 
 export XV_IMAGE_TAG="$TAG"
-"${COMPOSE[@]}" pull api web voice-worker backup migrate
+if [ "${XV_BUILD_ON_SERVER:-false}" = "true" ]; then
+  # No registry: build the release from the code checked out here. The web image takes XV_LIVEKIT_URL at build time.
+  echo "== Building $TAG on this server"
+  "${COMPOSE[@]}" build api web backup
+else
+  "${COMPOSE[@]}" pull api web voice-worker backup migrate
+fi
+"${COMPOSE[@]}" up -d clamav
 
 echo "== Readiness checks with the new release"
 "${COMPOSE[@]}" run --rm --no-deps api python -m xplovoice_api.ops preflight || {
@@ -44,7 +52,7 @@ echo "== Backup before migrating"
 echo "== Migrations and restart"
 "${COMPOSE[@]}" up -d --no-deps migrate
 "${COMPOSE[@]}" wait migrate
-"${COMPOSE[@]}" up -d --no-deps api web voice-worker backup caddy
+"${COMPOSE[@]}" up -d --no-deps api web voice-worker backup livekit caddy
 
 echo "== Waiting for the API"
 for _ in $(seq 1 60); do

@@ -17,13 +17,20 @@ synthetic data only; never turn on Healthcare Mode with real patient data on it 
 | voice-worker | `xplovoice-api:<tag>` | no |
 | livekit | `livekit/livekit-server` | 7881/tcp, 50000–50200/udp (media), signalling through Caddy |
 | postgres, redis | pinned images | no |
+| clamav | `clamav/clamav` | no (scans knowledge-base uploads; about 1.5 GB of memory) |
 | migrate | `xplovoice-api:<tag>` | no (runs `alembic upgrade head` and exits) |
 | backup | `xplovoice-api-backup:<tag>` | no (daily backup, Sunday restore drill) |
 | prometheus, alertmanager, grafana, loki, promtail | `--profile monitoring` | Grafana on 127.0.0.1:3001 only (SSH tunnel) |
 
 Images are built, scanned and pushed to GHCR by `.github/workflows/release.yml` (on a `v*` tag or by hand) and
-pulled by tag. Nothing is built on the server. The backup image is the API
-image built with `docker build --target backup` (adds the PostgreSQL 16 client).
+pulled by tag. The backup image is the API image built with `docker build --target backup` (adds the PostgreSQL 16
+client). Set the repository variable `XV_LIVEKIT_PUBLIC_URL` (for example `wss://voice.example.com`) before a
+release: the web image's Content-Security-Policy is fixed at build time, and without it browsers may only reach
+`ws://localhost:7880`, so test calls fail.
+
+**Without registry access.** With `XV_BUILD_ON_SERVER=true` in the env file, `deploy.sh` builds the three images
+from the code checked out on the server instead of pulling them (about 10 minutes, and at least 4 GB of memory).
+The tag is then just a label, such as the short commit. The web image takes `XV_LIVEKIT_URL` from the env file.
 
 ## First-time setup
 

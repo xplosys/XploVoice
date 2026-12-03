@@ -1,6 +1,7 @@
 # XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 # Staging and production on one Ubuntu VPS (master prompt section 30). Images are built and scanned by CI (release.yml) and
-# pulled by tag; nothing is built on the server. Secrets are Docker secrets (files under /run/secrets, read
+# pulled by tag. A server without registry access can build them from the checked-out code instead
+# (XV_BUILD_ON_SERVER=true, see infra/deploy/deploy.sh); the `build:` entries below are used only then. Secrets are Docker secrets (files under /run/secrets, read
 # through XV_SECRETS_DIR), never environment variables in this file. See docs/operations/deployment.md.
 #
 #   infra/deploy/deploy.sh production <image-tag>
@@ -15,6 +16,7 @@ x-logging: &logging
 
 x-app: &app
   image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-api:${XV_IMAGE_TAG:?set XV_IMAGE_TAG}
+  build: { context: ../../apps/api }
   env_file: ../env/${XV_DEPLOY_ENV:-production}.env
   secrets:
     - XV_DATABASE_URL
@@ -109,9 +111,27 @@ services:
 
   web:
     image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-web:${XV_IMAGE_TAG}
+    build:
+      context: ../../apps/web
+      args:
+        # Browsers connect to LiveKit directly, and the web app's Content-Security-Policy is fixed at build time.
+        XV_LIVEKIT_PUBLIC_URL: ${XV_LIVEKIT_URL:-ws://localhost:7880}
     environment:
       XV_API_INTERNAL_URL: http://api:8000
     depends_on: [api]
+    restart: unless-stopped
+    logging: *logging
+
+  # Malware scan for knowledge-base uploads (XV_CLAMAV_URL=tcp://clamav:3310). Staging and production refuse
+  # uploads without it. Needs about 1.5 GB of memory once its signatures are loaded.
+  clamav:
+    image: clamav/clamav:1.5.5
+    volumes: [clamavdata:/var/lib/clamav]
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      start_period: 5m
     restart: unless-stopped
     logging: *logging
 
@@ -119,6 +139,7 @@ services:
   backup:
     <<: *app
     image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-api-backup:${XV_IMAGE_TAG}  # built with --target backup
+    build: { context: ../../apps/api, target: backup }
     environment:
       XV_SECRETS_DIR: /run/secrets
       XV_COMMIT_SHA: ${XV_IMAGE_TAG}
@@ -193,6 +214,7 @@ secrets:
   GRAFANA_ADMIN_PASSWORD: { file: ../env/secrets/GRAFANA_ADMIN_PASSWORD }
 
 volumes:
+  clamavdata:
   pgdata:
   redisdata:
   caddy_data:
