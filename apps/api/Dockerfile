@@ -35,6 +35,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update && apt-get install -y --no-install-recommends postgresql-client-16 \
     && apt-get purge -y curl gnupg && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+# The backups volume is mounted here; Docker gives a new named volume this directory's owner, so the non-root
+# backup user can write to it.
+RUN install -d -m 700 -o 10001 -g 10001 /backups
 USER 10001
 HEALTHCHECK NONE
 CMD ["sh", "/app/scripts/backup-loop.sh"]

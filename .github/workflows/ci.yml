@@ -87,7 +87,8 @@ jobs:
           mkdir -p infra/env/secrets
           for s in POSTGRES_PASSWORD XV_DATABASE_URL XV_MIGRATION_DATABASE_URL XV_BACKUP_DATABASE_URL \
                    XV_RESTORE_ADMIN_URL XV_BACKUP_KEY XV_JWT_SECRET XV_JWT_KEYS XV_ENCRYPTION_KEYS XV_WORKER_KEY \
-                   XV_LIVEKIT_API_SECRET GRAFANA_ADMIN_PASSWORD; do echo ci-placeholder > "infra/env/secrets/$s"; done
+                   XV_LIVEKIT_API_SECRET XV_SIMULATED_CARRIER_SECRET XV_TEST_PAYMENT_SECRET \
+                   GRAFANA_ADMIN_PASSWORD; do echo ci-placeholder > "infra/env/secrets/$s"; done
           for env in production staging; do
             XV_DEPLOY_ENV=$env XV_IMAGE_TAG=ci docker compose -f infra/compose/docker-compose.prod.yml \
               --env-file infra/env/$env.env --profile monitoring config --quiet
