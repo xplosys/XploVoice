@@ -49,6 +49,7 @@ The tag is then just a label, such as the short commit. The web image takes `XV_
    docker run --rm ghcr.io/xplosys/xplovoice-api:<tag> python -m xplovoice_api.ops gen-jwt-key   > XV_JWT_KEYS
    docker run --rm ghcr.io/xplosys/xplovoice-api:<tag> python -m xplovoice_api.ops gen-backup-key > XV_BACKUP_KEY
    openssl rand -hex 32 > XV_JWT_SECRET; openssl rand -hex 32 > XV_WORKER_KEY
+   openssl rand -hex 32 > XV_SIMULATED_CARRIER_SECRET; openssl rand -hex 32 > XV_TEST_PAYMENT_SECRET
    python3 -c "from cryptography.fernet import Fernet; print('[\"'+Fernet.generate_key().decode()+'\"]')" > XV_ENCRYPTION_KEYS
    ```
 
@@ -86,8 +87,11 @@ infra/deploy/deploy.sh production <image-tag>
 
 The script:
 
-1. pulls the tag and runs the readiness checks (`ops preflight`) with the new image against the live database; any
-   failing blocking check stops here with nothing changed;
+0. on a **first install** (the database has no schema yet), runs the migrations, takes the first backup and runs the
+   first restore drill, because the readiness checks look for all three;
+1. pulls (or builds) the tag and runs the readiness checks (`ops preflight`, in the backup service, which holds the
+   backup secrets) with the new image against the live database; any failing blocking check stops here with nothing
+   changed;
 2. takes an encrypted backup (the data rollback point);
 3. runs migrations, then restarts api, web, the voice worker and the backup service on the new tag;
 4. waits for `/readyz`, then runs the smoke test against the public names;

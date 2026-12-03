@@ -4,6 +4,7 @@
 #
 #   infra/deploy/deploy.sh <staging|production> <image-tag>
 #
+# 0. First install (empty database): runs migrations, a first backup and a restore drill, which preflight expects.
 # 1. Pulls the tag (with XV_BUILD_ON_SERVER=true in the env file, builds it from this checkout instead) and runs
 #    the readiness checks (preflight) with the new image against the live database.
 #    Any blocking failure stops here, before anything changes.
@@ -38,20 +39,37 @@ if [ "${XV_BUILD_ON_SERVER:-false}" = "true" ]; then
 else
   "${COMPOSE[@]}" pull api web voice-worker backup migrate
 fi
+"${COMPOSE[@]}" up -d --wait postgres redis
 "${COMPOSE[@]}" up -d clamav
 
+# First install: an empty database has no schema, backup or restore drill yet, and the readiness checks look for
+# all three. Create them first; there is no data to protect, so nothing here can be lost.
+FIRST_INSTALL=false
+if [ "$("${COMPOSE[@]}" exec -T postgres psql -U postgres -d xplovoice -tAc \
+      "select to_regclass('public.alembic_version') is null")" = "t" ]; then
+  FIRST_INSTALL=true
+  echo "== First install: migrations, first backup and restore drill"
+  "${COMPOSE[@]}" up -d --no-deps migrate
+  "${COMPOSE[@]}" wait migrate
+  "${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops backup
+  "${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops verify-backup
+fi
+
+# The backup service runs the checks: it has the release's code and, unlike the API, the backup secrets.
 echo "== Readiness checks with the new release"
-"${COMPOSE[@]}" run --rm --no-deps api python -m xplovoice_api.ops preflight || {
+"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight || {
   echo "Preflight failed: nothing was changed." >&2
   exit 1
 }
 
-echo "== Backup before migrating"
-"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops backup
+if [ "$FIRST_INSTALL" = "false" ]; then
+  echo "== Backup before migrating"
+  "${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops backup
 
-echo "== Migrations and restart"
-"${COMPOSE[@]}" up -d --no-deps migrate
-"${COMPOSE[@]}" wait migrate
+  echo "== Migrations and restart"
+  "${COMPOSE[@]}" up -d --no-deps migrate
+  "${COMPOSE[@]}" wait migrate
+fi
 "${COMPOSE[@]}" up -d --no-deps api web voice-worker backup livekit caddy
 
 echo "== Waiting for the API"

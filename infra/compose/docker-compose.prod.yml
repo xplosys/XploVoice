@@ -25,6 +25,8 @@ x-app: &app
     - XV_ENCRYPTION_KEYS
     - XV_WORKER_KEY
     - XV_LIVEKIT_API_SECRET
+    - XV_SIMULATED_CARRIER_SECRET
+    - XV_TEST_PAYMENT_SECRET
   restart: unless-stopped
   logging: *logging
 
@@ -70,7 +72,8 @@ services:
     command: ["alembic", "upgrade", "head"]
     environment:
       XV_SECRETS_DIR: /run/secrets
-    secrets: [XV_MIGRATION_DATABASE_URL, XV_JWT_SECRET, XV_JWT_KEYS, XV_ENCRYPTION_KEYS, XV_WORKER_KEY, XV_LIVEKIT_API_SECRET]
+    secrets: [XV_MIGRATION_DATABASE_URL, XV_JWT_SECRET, XV_JWT_KEYS, XV_ENCRYPTION_KEYS, XV_WORKER_KEY, XV_LIVEKIT_API_SECRET,
+              XV_SIMULATED_CARRIER_SECRET, XV_TEST_PAYMENT_SECRET]
     depends_on:
       postgres: { condition: service_healthy }
     restart: "no"
@@ -135,7 +138,9 @@ services:
     restart: unless-stopped
     logging: *logging
 
-  # Nightly encrypted backup, weekly restore drill (ADR-0012, docs/operations/backup-and-recovery.md).
+  # Nightly encrypted backup, weekly restore drill (ADR-0012, docs/operations/backup-and-recovery.md). It is also
+  # where deploy.sh runs the readiness checks: only this service holds the backup secrets the checks look for,
+  # so the API never gets the restore drill's superuser URL.
   backup:
     <<: *app
     image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-api-backup:${XV_IMAGE_TAG}  # built with --target backup
@@ -154,6 +159,8 @@ services:
       - XV_ENCRYPTION_KEYS
       - XV_WORKER_KEY
       - XV_LIVEKIT_API_SECRET
+      - XV_SIMULATED_CARRIER_SECRET
+      - XV_TEST_PAYMENT_SECRET
     volumes: [backups:/backups]
     depends_on:
       postgres: { condition: service_healthy }
@@ -211,6 +218,8 @@ secrets:
   XV_ENCRYPTION_KEYS: { file: ../env/secrets/XV_ENCRYPTION_KEYS }
   XV_WORKER_KEY: { file: ../env/secrets/XV_WORKER_KEY }
   XV_LIVEKIT_API_SECRET: { file: ../env/secrets/XV_LIVEKIT_API_SECRET }
+  XV_SIMULATED_CARRIER_SECRET: { file: ../env/secrets/XV_SIMULATED_CARRIER_SECRET }
+  XV_TEST_PAYMENT_SECRET: { file: ../env/secrets/XV_TEST_PAYMENT_SECRET }
   GRAFANA_ADMIN_PASSWORD: { file: ../env/secrets/GRAFANA_ADMIN_PASSWORD }
 
 volumes:
