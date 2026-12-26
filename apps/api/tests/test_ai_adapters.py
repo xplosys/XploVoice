@@ -171,7 +171,9 @@ def test_openai_transcribe_uploads_a_file_name_with_an_extension(transport):
     seen, h = transport
     h["fn"] = lambda r: httpx.Response(200, json={"text": "hi", "duration": 1.0})
     ep = Endpoint("https://api.groq.com/openai/v1", "gsk")
-    asyncio.run(OpenAITranscribe().transcribe(ep, model="whisper-large-v3-turbo", audio=wav(), mime="audio/wav", language="en"))
+    asyncio.run(
+        OpenAITranscribe().transcribe(ep, model="whisper-large-v3-turbo", audio=wav(), mime="audio/wav", language="en")
+    )
     asyncio.run(OpenAITranscribe().transcribe(ep, model="w", audio=b"x", mime="audio/webm;codecs=opus", language=None))
     assert b'filename="audio.wav"' in seen[0].content and b'filename="audio.webm"' in seen[1].content
 

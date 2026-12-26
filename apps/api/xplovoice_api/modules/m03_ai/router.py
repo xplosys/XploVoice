@@ -19,7 +19,7 @@ from ...core.permissions import Perm
 from ...core.security import decrypt_secret, encrypt_secret
 from ..m15_usage import billing
 from . import gateway
-from .adapters import adapter_for
+from .adapters import adapter_for, plivo
 from .adapters.base import ChatMessage, Endpoint, LLMRequest
 from .models import Credential, Model, PlatformRoute, Provider, RateCard, TenantRoute
 from .routing import candidates, managed_endpoint
@@ -148,6 +148,11 @@ def add_credential(data: CredentialIn, ctx: Ctx = Depends(require(Perm.AI_MANAGE
     if not p or p.hosting != "cloud" or not p.customer_keys_allowed:
         raise bad_request("provider_not_allowed", "This provider does not accept your own API keys")
     secret = data.secret.strip()
+    if p.adapter == "plivo":
+        creds = plivo.split_credentials(secret)
+        if creds is None:
+            raise bad_request("credential_format", plivo.CREDENTIAL_HINT)
+        secret = ":".join(creds)
     c = Credential(
         tenant_id=ctx.tenant.id,
         provider_id=p.id,
