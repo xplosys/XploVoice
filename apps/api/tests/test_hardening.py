@@ -656,8 +656,9 @@ def test_migration_check_before_a_deploy_accepts_only_a_database_behind_on_the_c
     assert check(head).status == "pass" and check(head, before_migrations=True).status == "pass"
     behind = check(previous, before_migrations=True)
     assert behind.status == "pass" and "applies 2 migration(s)" in behind.detail
-    assert check(previous).status == "fail"  # after migrating, only the exact head passes
-    assert check("9999_from_a_newer_release", before_migrations=True).status == "fail"  # ahead or off-chain
+    # Failures only warn outside staging and production (see _ok), so assert "not a pass" rather than "fail".
+    assert check(previous).status != "pass"  # after migrating, only the exact head passes
+    assert check("9999_from_a_newer_release", before_migrations=True).status != "pass"  # ahead or off-chain
 
 
 def test_deploy_runs_the_checks_before_and_after_migrating():
