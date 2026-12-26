@@ -71,6 +71,10 @@ if [ "$FIRST_INSTALL" = "false" ]; then
   "${COMPOSE[@]}" wait migrate
 fi
 "${COMPOSE[@]}" up -d --no-deps api web voice-worker backup livekit caddy
+if [ -f "$ROOT/infra/env/sip.$ENV_NAME.yaml" ]; then
+  echo "== LiveKit SIP (phone calls)"
+  "${COMPOSE[@]}" --profile sip up -d --no-deps sip
+fi
 
 echo "== Waiting for the API"
 for _ in $(seq 1 60); do

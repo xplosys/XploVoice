@@ -368,6 +368,7 @@ def test_livekit_webhook_routes_sip_callers_and_ends_calls(client, owner_engine)
     assert post(joined).json()["result"] == "duplicate"  # LiveKit retried: routed once
     calls = client.get("/v1/calls", headers=auth(t)).json()
     assert len(calls) == 1 and calls[0]["from_number"] == "+919800000002"
+
     left = json.dumps(
         {
             "event": "participant_left",
@@ -382,6 +383,19 @@ def test_livekit_webhook_routes_sip_callers_and_ends_calls(client, owner_engine)
     assert c["state"] == "disconnected" and c["end_reason"] == "caller_hangup"
     browser = json.dumps({"event": "room_finished", "id": "EV_3", "room": {"name": "call_abc"}}).encode()
     assert post(browser).json()["result"] == "ignored"  # browser test calls end through the worker
+
+    # Plivo sends both numbers without the "+": the call is still routed to the same number.
+    room2 = "xvin_" + uuid.uuid4().hex
+    bare = json.loads(joined)
+    bare["id"], bare["room"]["name"] = "EV_bare", room2
+    bare["participant"]["identity"] = "sip_919800000003"
+    bare["participant"]["attributes"].update(
+        {"sip.trunkPhoneNumber": n["e164"].lstrip("+"), "sip.phoneNumber": "919800000003", "sip.callID": "SCL_2"}
+    )
+    bare_body = json.dumps(bare).encode()
+    assert post(bare_body).json()["result"] == "dispatched"
+    calls = client.get("/v1/calls", headers=auth(t)).json()
+    assert any(c["from_number"] == "+919800000003" for c in calls)
 
 
 # ================================================================================================ M07 campaigns
@@ -776,6 +790,12 @@ def test_livekit_sip_adapter_requests(monkeypatch):
         "CreateSIPDispatchRule",
         "CreateSIPOutboundTrunk",
     ]
+    inbound_trunk, outbound_trunk = seen[2][1]["trunk"], seen[4][1]["trunk"]
+    assert (
+        "auth_username" not in inbound_trunk
+    )  # two-way: the credentials are for calls out, not to challenge the carrier
+    assert inbound_trunk["allowed_addresses"] == ["203.0.113.5"]
+    assert (outbound_trunk["auth_username"], outbound_trunk["auth_password"]) == ("u", "p")
     rule = seen[3][1]["rule"]["dispatch_rule_individual"]
     assert rule["room_prefix"] == "xvin_" and seen[4][1]["trunk"]["transport"] == "SIP_TRANSPORT_TLS"
     claims = jwt.decode(seen[2][2].split()[1], get_settings().livekit_api_secret, algorithms=["HS256"])

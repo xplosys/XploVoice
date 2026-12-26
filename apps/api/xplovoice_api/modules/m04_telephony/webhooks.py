@@ -60,6 +60,15 @@ def verify_livekit(body: bytes, authorization: str | None) -> bool:
     return hmac.compare_digest(str(claims.get("sha256", "")), digest)
 
 
+def _plus(number: str | None) -> str | None:
+    """Carriers send the dialled and calling numbers in the SIP URI user part, often without the leading "+"
+    (Plivo sends 918065583130). Numbers are stored in E.164 with the "+", so add it to an all-digit number."""
+    if not number:
+        return number
+    n = number.strip()
+    return f"+{n}" if n.isdigit() else n
+
+
 def _ts(value: object) -> datetime:
     try:
         return datetime.fromtimestamp(float(value), UTC)  # type: ignore[arg-type]
@@ -93,11 +102,11 @@ async def livekit_webhook(request: Request, authorization: str | None = Header(d
     event_id = str(ev.get("id") or f"{kind}:{room}:{p.get('identity', '')}")
     at = _ts(ev.get("createdAt"))
     if kind == "participant_joined" and is_phone and room.startswith(INBOUND_ROOM_PREFIX):
-        dialled = attrs.get("sip.trunkPhoneNumber") or ""
+        dialled = _plus(attrs.get("sip.trunkPhoneNumber")) or ""
         routed = await route_inbound(
             room=room,
             dialled=dialled,
-            caller=attrs.get("sip.phoneNumber"),
+            caller=_plus(attrs.get("sip.phoneNumber")),
             provider="sip",
             participant_identity=p.get("identity"),
             sip_call_id=attrs.get("sip.callID"),

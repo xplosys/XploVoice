@@ -18,6 +18,7 @@ dump.rdb
 infra/env/*.env
 infra/env/secrets/
 infra/env/livekit.*.yaml
+infra/env/sip.*.yaml
 infra/env/.deployed-*
 backups/
 apps/api/backups/

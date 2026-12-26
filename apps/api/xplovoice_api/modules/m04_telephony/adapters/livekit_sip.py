@@ -77,7 +77,11 @@ class LiveKitSip:
             body: dict = {"name": trunk.name, "numbers": trunk.numbers, "metadata": meta}
             if trunk.allowed_addresses:
                 body["allowed_addresses"] = trunk.allowed_addresses
-            if trunk.auth_username and trunk.auth_password:
+            # On a two-way trunk the username and password are the carrier's termination (outbound) credentials.
+            # Carriers send inbound calls from known addresses without answering a digest challenge (Plivo
+            # Zentrunk, for one), so challenging them would refuse every call. Only an inbound-only trunk with
+            # credentials asks the carrier to authenticate.
+            if trunk.direction == "inbound" and trunk.auth_username and trunk.auth_password:
                 body["auth_username"], body["auth_password"] = trunk.auth_username, trunk.auth_password
             ids["inbound"] = (await _twirp("SIP", "CreateSIPInboundTrunk", {"trunk": body})).get("sip_trunk_id")
             rule = {
