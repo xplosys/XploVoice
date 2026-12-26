@@ -157,32 +157,53 @@ def _from_control(r: controls.Result, s: Settings) -> Check:
     return _ok(r.key, r.name, r.passed, r.detail, s)
 
 
-def migrations_at_head(session: Session, s: Settings) -> Check:
+def migration_chain() -> list[str]:
+    """The release's revisions, oldest first (the migrations form one linear chain)."""
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
     cfg = Config()
     cfg.set_main_option("script_location", str(MIGRATIONS))
-    head = ScriptDirectory.from_config(cfg).get_current_head()
+    return [r.revision for r in reversed(list(ScriptDirectory.from_config(cfg).walk_revisions()))]
+
+
+def migrations_at_head(session: Session, s: Settings, *, before_migrations: bool = False) -> Check:
+    """At the release's head. Before a deploy migrates (`before_migrations`), a database that is behind on the same
+    chain also passes: the deploy applies the missing revisions next, and the checks after it require the head.
+    Ahead of the release, off its chain, or unversioned always fails."""
+    chain = migration_chain()
+    head = chain[-1]
     current = session.scalar(text("select version_num from alembic_version"))
-    return _ok(
-        "migrations",
-        "Database schema is at the release's migration head",
-        current == head,
-        f"At {current}." if current == head else f"Database at {current}, release expects {head}.",
-        s,
-    )
+    name = "Database schema is at the release's migration head"
+    if current == head:
+        return _ok("migrations", name, True, f"At {current}.", s)
+    if before_migrations and current in chain:
+        pending = chain[chain.index(current) + 1 :]
+        return _ok(
+            "migrations",
+            name,
+            True,
+            f"Database at {current}; this deploy applies {len(pending)} migration(s) up to {head}.",
+            s,
+        )
+    why = "not a revision of this release (ahead of it, or another branch)" if current else "not versioned"
+    return _ok("migrations", name, False, f"Database at {current or 'none'} ({why}); release expects {head}.", s)
 
 
 def audit_chain(session: Session, s: Settings) -> Check:
     r = audit.verify_chain(session)
+    note = (
+        f" {len(r['accepted'])} reviewed break(s) accepted (event {', '.join(str(x['id']) for x in r['accepted'])})."
+        if r["accepted"]
+        else ""
+    )
     return _ok(
         "audit_chain",
         "Audit hash chain verifies",
         r["ok"],
-        f"{r['events']} events in {r['chains']} chains."
+        f"{r['events']} events in {r['chains']} chains.{note}"
         if r["ok"]
-        else f"{len(r['breaks'])} break(s), first at event {r['breaks'][0]['id']}.",
+        else f"{len(r['breaks'])} break(s), first at event {r['breaks'][0]['id']}.{note}",
         s,
     )
 
@@ -241,15 +262,19 @@ DB_CHECKS: tuple[Callable[[Session, Settings], Check], ...] = (
 )
 
 
-def run(session: Session, settings: Settings | None = None) -> dict:
+def run(session: Session, settings: Settings | None = None, *, before_migrations: bool = False) -> dict:
     """Runs every check. `session` must see the whole audit log and ops tables (platform admin context, or the
-    CLI's own transaction with app.platform_admin on)."""
+    CLI's own transaction with app.platform_admin on). `before_migrations`: the deploy's check of a new release
+    against the live database, which may still be behind on migrations (see migrations_at_head)."""
     s = settings or get_settings()
     results = [c(s) for c in CONFIG_CHECKS]
     for c in DB_CHECKS:
         try:
             with session.begin_nested():
-                results.append(c(session, s))
+                if c is migrations_at_head:
+                    results.append(migrations_at_head(session, s, before_migrations=before_migrations))
+                else:
+                    results.append(c(session, s))
         except Exception as e:  # noqa: BLE001 - a broken check must fail, not crash the run
             results.append(
                 _ok(

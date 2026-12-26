@@ -406,7 +406,7 @@ def test_encrypted_backup_and_restore_drill(client, admin, backup_settings):
     assert raw.startswith(backup.MAGIC) and b"PGDMP" not in raw and b"backup-owner@example.com" not in raw
     assert oct(r.path.stat().st_mode)[-3:] == "600"
     m = r.manifest
-    assert m["alembic_revision"] == "0015_plivo"
+    assert m["alembic_revision"] == "0016_audit_chain_head"
     assert m["tables"]["tenants"] >= 2 and len(m["sha256"]) == 64
     assert "backup-owner" not in json.dumps(m)  # the manifest holds counts, never data
 
@@ -546,3 +546,126 @@ def test_smoke_test_against_the_app(client):
     failing = {r["key"]: r["detail"] for r in result["results"] if not r["passed"]}
     # /metrics answers inside the network; in production the reverse proxy blocks it (infra/caddy/Caddyfile).
     assert set(failing) == {"metrics_private"}, failing
+
+
+# ------------------------------------------------------------------ audit chain: failed sign-ins, reviewed breaks
+def _platform_events(c) -> list:
+    return c.execute(text("select id, prev_hash, event_hash from audit_log where tenant_id is null order by id")).all()
+
+
+def test_failed_sign_ins_link_to_the_platform_chain_they_cannot_read(client, superuser_engine):
+    """A failed sign-in has no user, so RLS hides the platform chain from it; it must still link to the chain head
+    (migration 0016), or every failed sign-in after the first would break the chain."""
+    for _ in range(3):
+        r = client.post("/v1/auth/login", json={"email": "nobody@example.com", "password": "Wrong-Passw0rd!"})
+        assert r.status_code == 401
+    with superuser_engine.begin() as c:
+        rows = _platform_events(c)
+    assert len(rows) >= 3
+    assert rows[0].prev_hash is None
+    for before, after in zip(rows, rows[1:], strict=False):
+        assert after.prev_hash == before.event_hash
+    with session_scope() as s:
+        s.execute(text("select set_config('app.platform_admin', 'on', true)"))
+        assert audit.verify_chain(s)["ok"] is True
+
+
+def test_chain_head_lookup_does_not_reveal_another_organisation(client):
+    register(client, org="Head Clinic A")
+    register(client, org="Head Clinic B")
+    with session_scope() as s:
+        s.execute(text("select set_config('app.platform_admin', 'on', true)"))
+        ids = s.execute(text("select distinct tenant_id from audit_log where tenant_id is not null")).scalars().all()
+    assert len(ids) >= 2
+    with session_scope(tenant_id=ids[0]) as s:
+        assert s.scalar(text("select audit_chain_head(cast(:t as uuid))"), {"t": ids[0]}) is not None
+        assert s.scalar(text("select audit_chain_head(cast(:t as uuid))"), {"t": ids[1]}) is None
+
+
+def test_only_the_pinned_reviewed_break_is_accepted(client, superuser_engine, monkeypatch):
+    shipped = audit.ACCEPTED_BREAKS
+    assert [(a["id"], a["chain"], a["problem"]) for a in shipped] == [(13, "platform", "link")]
+    assert shipped[0]["event_hash"] == "f2e6ec473c88dadad8185ec4b9d31bbd2fde9c23012ddba7acf5aedaf6921b8f"
+
+    for _ in range(2):
+        client.post("/v1/auth/login", json={"email": "nobody@example.com", "password": "Wrong-Passw0rd!"})
+    with superuser_engine.begin() as c:  # recreate the production break: a platform event with no link
+        victim = _platform_events(c)[-1]
+        c.execute(text("update audit_log set prev_hash = null where id = :i"), {"i": victim.id})
+        # its stored hash was computed with the old link, so recompute it the way the unlinked event was written
+        row = c.execute(text("select * from audit_log where id = :i"), {"i": victim.id}).mappings().one()
+        h = audit.event_hash(
+            tenant_id=None,
+            actor_user_id=row["actor_user_id"],
+            actor_kind=row["actor_kind"],
+            action=row["action"],
+            resource_type=row["resource_type"],
+            resource_id=row["resource_id"],
+            result=row["result"],
+            reason=row["reason"],
+            meta=row["metadata"] or {},
+            prev=None,
+        )
+        c.execute(text("update audit_log set event_hash = :h where id = :i"), {"h": h, "i": victim.id})
+
+    def verify():
+        with session_scope() as s:
+            s.execute(text("select set_config('app.platform_admin', 'on', true)"))
+            return audit.verify_chain(s)
+
+    r = verify()
+    assert r["ok"] is False and r["breaks"][0] == {"id": victim.id, "chain": "platform", "problem": "link"}
+
+    pin = {"id": victim.id, "chain": "platform", "problem": "link", "event_hash": h}
+    monkeypatch.setattr(audit, "ACCEPTED_BREAKS", (pin,))
+    r = verify()
+    assert r["ok"] is True and r["accepted"] == [{"id": victim.id, "chain": "platform", "problem": "link"}]
+
+    # The same id with any other stored hash is not the reviewed event.
+    monkeypatch.setattr(audit, "ACCEPTED_BREAKS", ({**pin, "event_hash": "0" * 64},))
+    assert verify()["ok"] is False
+
+    # A new break anywhere else still fails, even with the reviewed one accepted.
+    monkeypatch.setattr(audit, "ACCEPTED_BREAKS", (pin,))
+    client.post("/v1/auth/login", json={"email": "nobody@example.com", "password": "Wrong-Passw0rd!"})
+    with superuser_engine.begin() as c:
+        newest = _platform_events(c)[-1]
+        c.execute(text("update audit_log set action = 'auth.nothing_happened' where id = :i"), {"i": newest.id})
+    r = verify()
+    assert r["ok"] is False and r["breaks"] == [{"id": newest.id, "chain": "platform", "problem": "content"}]
+    assert r["accepted"] == [{"id": victim.id, "chain": "platform", "problem": "link"}]
+
+
+# ------------------------------------------------------------------ deploy check: migrations behind the release
+def test_migration_check_before_a_deploy_accepts_only_a_database_behind_on_the_chain(owner_engine):
+    chain = preflight.migration_chain()
+    head, previous = chain[-1], chain[-3]
+    s = get_settings()
+
+    def check(version, **kw):
+        with owner_engine.connect() as conn:
+            trans = conn.begin()
+            try:
+                conn.execute(text("update alembic_version set version_num = :v"), {"v": version})
+                from sqlalchemy.orm import Session
+
+                return preflight.migrations_at_head(Session(bind=conn), s, **kw)
+            finally:
+                trans.rollback()
+
+    assert check(head).status == "pass" and check(head, before_migrations=True).status == "pass"
+    behind = check(previous, before_migrations=True)
+    assert behind.status == "pass" and "applies 2 migration(s)" in behind.detail
+    assert check(previous).status == "fail"  # after migrating, only the exact head passes
+    assert check("9999_from_a_newer_release", before_migrations=True).status == "fail"  # ahead or off-chain
+
+
+def test_deploy_runs_the_checks_before_and_after_migrating():
+    import pathlib
+
+    script = (pathlib.Path(__file__).parents[3] / "infra/deploy/deploy.sh").read_text()
+    before = script.index("ops preflight --before-migrations")
+    migrate = script.index("wait migrate", before)
+    after = script.index("ops preflight ||", migrate)
+    restart = script.index("up -d --no-deps api web voice-worker", after)
+    assert before < migrate < after < restart

@@ -6,10 +6,11 @@
 #
 # 0. First install (empty database): runs migrations, a first backup and a restore drill, which preflight expects.
 # 1. Pulls the tag (with XV_BUILD_ON_SERVER=true in the env file, builds it from this checkout instead) and runs
-#    the readiness checks (preflight) with the new image against the live database.
+#    the readiness checks (preflight --before-migrations) with the new image against the live database.
 #    Any blocking failure stops here, before anything changes.
 # 2. Takes an encrypted backup (the rollback point for data).
-# 3. Runs migrations, then restarts api, web and the voice worker on the new tag.
+# 3. Runs migrations, runs the readiness checks again (now requiring the exact migration head), then restarts api,
+#    web and the voice worker on the new tag.
 # 4. Waits for /readyz, then runs the smoke test against the public addresses.
 # 5. If 4 fails, switches the containers back to the previous tag. Migrations are not reversed automatically:
 #    every migration is written so the previous release still runs against it (expand, then contract in a later
@@ -57,7 +58,8 @@ fi
 
 # The backup service runs the checks: it has the release's code and, unlike the API, the backup secrets.
 echo "== Readiness checks with the new release"
-"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight || {
+# --before-migrations: the database may still be behind this release on its migration chain; step 3 migrates it.
+"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight --before-migrations || {
   echo "Preflight failed: nothing was changed." >&2
   exit 1
 }
@@ -70,6 +72,14 @@ if [ "$FIRST_INSTALL" = "false" ]; then
   "${COMPOSE[@]}" up -d --no-deps migrate
   "${COMPOSE[@]}" wait migrate
 fi
+
+# After migrating, every check again, now requiring the exact migration head. The running containers are still the
+# previous release, which runs against the migrated schema (migrations are expand-only), so stopping here is safe.
+echo "== Readiness checks after migrations"
+"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight || {
+  echo "Post-migration checks failed: the previous release is still serving. Investigate before retrying." >&2
+  exit 1
+}
 "${COMPOSE[@]}" up -d --no-deps api web voice-worker backup livekit caddy
 
 echo "== Waiting for the API"
