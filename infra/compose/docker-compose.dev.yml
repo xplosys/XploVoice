@@ -55,6 +55,31 @@ services:
       - "127.0.0.1:7880:7880"
       - "127.0.0.1:7881:7881"
       - "127.0.0.1:7882:7882/udp"
+    depends_on:
+      redis: { condition: service_healthy }  # LiveKit SIP talks to LiveKit over Redis (livekit.yaml `redis:`)
+
+  # Optional: LiveKit SIP for testing a real carrier trunk from a developer machine (`--profile sip`). The carrier
+  # must reach this machine's 5060 and 10000-10100/udp, which usually needs a public IP or port forwarding.
+  sip:
+    profiles: [sip]
+    image: livekit/sip:v1.30.0
+    environment:
+      SIP_CONFIG_BODY: |
+        api_key: devkey
+        api_secret: dev-only-livekit-secret-change-me-0123456789
+        ws_url: ws://livekit:7880
+        redis: { address: "redis:6379", db: 1 }
+        sip_port: 5060
+        rtp_port: 10000-10100
+        use_external_ip: true
+        logging: { level: debug }
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+      - "10000-10100:10000-10100/udp"
+    depends_on:
+      redis: { condition: service_healthy }
+      livekit: { condition: service_started }
 
   # Voice worker: same image as the API, different process. It shares LiveKit's network namespace so the
   # media address LiveKit advertises (127.0.0.1) is reachable from both the browser and the worker.
