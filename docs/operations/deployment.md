@@ -17,13 +17,20 @@ synthetic data only; never turn on Healthcare Mode with real patient data on it 
 | voice-worker | `xplovoice-api:<tag>` | no |
 | livekit | `livekit/livekit-server` | 7881/tcp, 50000–50200/udp (media), signalling through Caddy |
 | postgres, redis | pinned images | no |
+| clamav | `clamav/clamav` | no (scans knowledge-base uploads; about 1.5 GB of memory) |
 | migrate | `xplovoice-api:<tag>` | no (runs `alembic upgrade head` and exits) |
 | backup | `xplovoice-api-backup:<tag>` | no (daily backup, Sunday restore drill) |
 | prometheus, alertmanager, grafana, loki, promtail | `--profile monitoring` | Grafana on 127.0.0.1:3001 only (SSH tunnel) |
 
 Images are built, scanned and pushed to GHCR by `.github/workflows/release.yml` (on a `v*` tag or by hand) and
-pulled by tag. Nothing is built on the server. The backup image is the API
-image built with `docker build --target backup` (adds the PostgreSQL 16 client).
+pulled by tag. The backup image is the API image built with `docker build --target backup` (adds the PostgreSQL 16
+client). Set the repository variable `XV_LIVEKIT_PUBLIC_URL` (for example `wss://voice.example.com`) before a
+release: the web image's Content-Security-Policy is fixed at build time, and without it browsers may only reach
+`ws://localhost:7880`, so test calls fail.
+
+**Without registry access.** With `XV_BUILD_ON_SERVER=true` in the env file, `deploy.sh` builds the three images
+from the code checked out on the server instead of pulling them (about 10 minutes, and at least 4 GB of memory).
+The tag is then just a label, such as the short commit. The web image takes `XV_LIVEKIT_URL` from the env file.
 
 ## First-time setup
 
@@ -35,19 +42,30 @@ image built with `docker build --target backup` (adds the PostgreSQL 16 client).
    staging use `staging.env.example`. These files hold no secrets.
 4. **LiveKit.** `cp infra/env/livekit.production.yaml.example infra/env/livekit.production.yaml`; put the API key
    and secret in it (the same pair as `XV_LIVEKIT_API_KEY` and the `XV_LIVEKIT_API_SECRET` secret).
-5. **Secrets.** Create `infra/env/secrets/` (mode 700, owned by root) with one file per secret, mode 600. The list
+5. **Secrets.** Create `infra/env/secrets/` (mode 700, owned by root) with one file per secret, mode 600, owned by the container user that reads it (below). The list
    is at the top of `production.env.example`. Generate them on the server:
 
    ```
    docker run --rm ghcr.io/xplosys/xplovoice-api:<tag> python -m xplovoice_api.ops gen-jwt-key   > XV_JWT_KEYS
    docker run --rm ghcr.io/xplosys/xplovoice-api:<tag> python -m xplovoice_api.ops gen-backup-key > XV_BACKUP_KEY
    openssl rand -hex 32 > XV_JWT_SECRET; openssl rand -hex 32 > XV_WORKER_KEY
+   openssl rand -hex 32 > XV_SIMULATED_CARRIER_SECRET; openssl rand -hex 32 > XV_TEST_PAYMENT_SECRET
    python3 -c "from cryptography.fernet import Fernet; print('[\"'+Fernet.generate_key().decode()+'\"]')" > XV_ENCRYPTION_KEYS
    ```
 
    Database passwords: one random password each for `postgres`, `xplovoice_owner`, `xplovoice_app` and
    `xplovoice_backup`, written into the four URL files. **Copy `XV_BACKUP_KEY` and `XV_ENCRYPTION_KEYS` to a
    password manager off the server**: without them backups cannot be read.
+
+   Docker Compose (without Swarm) mounts secret files with their owner and mode unchanged, and the app images run
+   as non-root users. Keep every file mode 600 but give it to the user that reads it, or the readiness checks fail
+   with `Permission denied: '/run/secrets/...'`:
+
+   ```
+   chown 10001:10001 XV_*                 # api, migrate, voice-worker and backup (user xplovoice in the image)
+   chown 472:root GRAFANA_ADMIN_PASSWORD  # grafana
+   chown 999:999 POSTGRES_PASSWORD        # postgres (only read when the database is first created)
+   ```
 6. **Database roles.** On first start `postgres-init.sql` creates the roles with development passwords. Change
    them to the generated ones before the first deploy:
 
@@ -69,8 +87,11 @@ infra/deploy/deploy.sh production <image-tag>
 
 The script:
 
-1. pulls the tag and runs the readiness checks (`ops preflight`) with the new image against the live database; any
-   failing blocking check stops here with nothing changed;
+0. on a **first install** (the database has no schema yet), runs the migrations, takes the first backup and runs the
+   first restore drill, because the readiness checks look for all three;
+1. pulls (or builds) the tag and runs the readiness checks (`ops preflight`, in the backup service, which holds the
+   backup secrets) with the new image against the live database; any failing blocking check stops here with nothing
+   changed;
 2. takes an encrypted backup (the data rollback point);
 3. runs migrations, then restarts api, web, the voice worker and the backup service on the new tag;
 4. waits for `/readyz`, then runs the smoke test against the public names;
