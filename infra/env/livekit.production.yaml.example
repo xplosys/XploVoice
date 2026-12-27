@@ -14,6 +14,11 @@ keys:
 prometheus_port: 6789
 logging:
   level: info
+# Phone calls (SIP bridge, infra/env/sip.<env>.yaml): LiveKit and the bridge talk through Redis. Uncomment both
+# lines with the same address and db as the bridge's configuration.
+# redis:
+#   address: redis:6379
+#   db: 2
 webhook:
   api_key: APIreplace-me
   urls:

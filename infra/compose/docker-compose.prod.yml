@@ -116,6 +116,18 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  # Phone calls (your own SIP trunk, ADR-0009): LiveKit's SIP bridge. Optional: deploy.sh starts it only when
+  # infra/env/sip.<env>.yaml exists (template: sip.production.yaml.example), and LiveKit must then use Redis.
+  # Carriers send SIP to 5060 (UDP and TCP); call audio uses UDP 20000-20100. Open both in the firewall.
+  sip:
+    image: livekit/sip:v1.30.0
+    profiles: [sip]
+    volumes: ["../env/sip.${XV_DEPLOY_ENV:-production}.yaml:/sip/config.yaml:ro"]
+    ports: ["5060:5060/udp", "5060:5060/tcp", "20000-20100:20000-20100/udp"]
+    depends_on: [livekit, redis]
+    restart: unless-stopped
+    logging: *logging
+
   web:
     image: ${XV_REGISTRY:-ghcr.io/xplosys}/xplovoice-web:${XV_IMAGE_TAG}
     build:

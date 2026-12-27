@@ -84,7 +84,13 @@ echo "== Readiness checks after migrations"
   echo "Post-migration checks failed: the previous release is still serving. Investigate before retrying." >&2
   exit 1
 }
-"${COMPOSE[@]}" up -d --no-deps api web voice-worker backup livekit caddy
+SERVICES=(api web voice-worker backup livekit caddy)
+# Phone calls through your own SIP trunk: only when this server has a SIP bridge configuration.
+if [[ -f "$ROOT/infra/env/sip.$ENV_NAME.yaml" ]]; then
+  COMPOSE+=(--profile sip)
+  SERVICES+=(sip)
+fi
+"${COMPOSE[@]}" up -d --no-deps "${SERVICES[@]}"
 
 echo "== Waiting for the API"
 for _ in $(seq 1 60); do
