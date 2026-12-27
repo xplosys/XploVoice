@@ -1,18 +1,16 @@
 # XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
-# LiveKit SIP for staging/production (the `sip` service). Copy to sip.<env>.yaml (never committed): it holds the
-# LiveKit API secret. The key pair must be the one in livekit.<env>.yaml, and `redis` must match its `redis:` block.
-# Firewall: 5060/udp and 5060/tcp (SIP signalling; allow only your carrier's addresses if you can) and
-# 10000-10200/udp (call audio). Plivo sends signalling over TCP, so its origination URI is
-# <this server's name>:5060;transport=tcp.
+# LiveKit SIP bridge for phone calls through your own carrier trunk (ADR-0009). Copy to sip.<env>.yaml (never
+# committed): deploy.sh then starts the "sip" service. The key pair must be LiveKit's (livekit.<env>.yaml), and
+# livekit.<env>.yaml must have the same redis block. Open UDP/TCP 5060 and UDP 20000-20100 in the firewall, then
+# point your carrier's SIP trunk at this server's public address on port 5060.
 api_key: APIreplace-me
 api_secret: replace-with-the-livekit-api-secret-at-least-32-characters
-ws_url: ws://livekit:7880
+ws_url: ws://xplovoice-livekit:7880
 redis:
   address: redis:6379
-  db: 1
+  db: 2
 sip_port: 5060
-rtp_port: 10000-10200   # must match the port range published in docker-compose.prod.yml
-use_external_ip: true   # discovers the server's public IP and advertises it in SIP and SDP
-health_port: 8080
+rtp_port: 20000-20100
+use_external_ip: true
 logging:
   level: info

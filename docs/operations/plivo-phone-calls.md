@@ -25,7 +25,7 @@ agent, and dispatches the voice worker. Outbound calls (campaigns) use the trunk
 
 ## 1. Server
 
-1. Firewall: `ufw allow 5060/udp; ufw allow 5060/tcp; ufw allow 10000:10200/udp`. If you know Plivo's
+1. Firewall (ufw and, on Hostinger, the hPanel VPS firewall): allow 5060/udp, 5060/tcp and 20000-20100/udp. If you know Plivo's
    signalling addresses for your region, allow 5060 only from them.
 2. `infra/env/livekit.production.yaml`: add the Redis block from `livekit.production.yaml.example` (LiveKit SIP
    and LiveKit talk over Redis):
@@ -33,7 +33,7 @@ agent, and dispatches the voice worker. Outbound calls (campaigns) use the trunk
    ```yaml
    redis:
      address: redis:6379
-     db: 1
+     db: 2
    ```
 3. `cp infra/env/sip.production.yaml.example infra/env/sip.production.yaml` and put the same LiveKit API key and
    secret in it as in `livekit.production.yaml`. Keep it mode 600; it is git-ignored.
@@ -83,5 +83,5 @@ routed (`dispatched`), and the call appears on the Calls page. If it fails:
 | Nothing in the `sip` log | Firewall or origination URI; check Plivo's Zentrunk debug logs |
 | Plivo hangup 4590 | Server not in India (Indian numbers) |
 | `sip` log: no trunk matched / 404 | The number isn't on a synced XploVoice trunk, or *Allowed carrier IPs* doesn't include Plivo's address |
-| Call connects then silence | 10000–10200/udp closed, or the server's public IP wasn't detected (set `nat_1_to_1_ip` in `sip.production.yaml`) |
+| Call connects then silence | 20000–20100/udp closed, or the server's public IP wasn't detected (set `nat_1_to_1_ip` in `sip.production.yaml`) |
 | Call answered, no agent | The number has no active inbound route to a published agent; see the call record |

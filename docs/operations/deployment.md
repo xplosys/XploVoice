@@ -16,7 +16,7 @@ synthetic data only; never turn on Healthcare Mode with real patient data on it 
 | api | `xplovoice-api:<tag>` | through Caddy; `/metrics`, `/internal`, docs blocked |
 | voice-worker | `xplovoice-api:<tag>` | no |
 | livekit | `livekit/livekit-server` | 7881/tcp, 50000–50200/udp (media), signalling through Caddy |
-| sip (optional) | `livekit/sip` | 5060/udp+tcp (SIP), 10000–10200/udp (call audio); only with `infra/env/sip.<env>.yaml`, see [phone calls through Plivo](plivo-phone-calls.md) |
+| sip (optional) | `livekit/sip` | 5060/udp+tcp (carrier signalling), 20000–20100/udp (call audio) |
 | postgres, redis | pinned images | no |
 | clamav | `clamav/clamav` | no (scans knowledge-base uploads; about 1.5 GB of memory) |
 | migrate | `xplovoice-api:<tag>` | no (runs `alembic upgrade head` and exits) |
@@ -35,6 +35,12 @@ overwrite them: put other stacks' sites there, never in `infra/caddy/Caddyfile` 
 [infra/caddy/sites/README.md](../../infra/caddy/sites/README.md)). XploVoice's own upstreams use stack-unique names
 (LiveKit is `xplovoice-livekit`), because Caddy may share a network with another stack's `livekit`.
 
+**Phone calls (optional).** To take and place calls through your own carrier's SIP trunk, copy
+`infra/env/sip.production.yaml.example` to `sip.production.yaml` (LiveKit's key pair), add the same `redis` block to
+`livekit.production.yaml` (see its example), and open 5060/udp+tcp and 20000–20100/udp. `deploy.sh` starts the `sip`
+service whenever that file exists. Before the first deploy with it, check nothing else on the server listens on
+those ports (`ss -lunpt`). Then add the trunk under Phone numbers and point the carrier at the server's address.
+
 **Without registry access.** With `XV_BUILD_ON_SERVER=true` in the env file, `deploy.sh` builds the three images
 from the code checked out on the server instead of pulling them (about 10 minutes, and at least 4 GB of memory).
 The tag is then just a label, such as the short commit. The web image takes `XV_LIVEKIT_URL` from the env file.
@@ -43,7 +49,7 @@ The tag is then just a label, such as the short commit. The web image takes `XV_
 
 1. **Server.** Ubuntu 24.04, Docker Engine with the Compose plugin, a non-root deploy user in the `docker` group,
    SSH keys only, unattended security upgrades on. Firewall (ufw): allow 22 (from your addresses), 80, 443,
-   7881/tcp and 50000–50200/udp, and for phone calls 5060/udp, 5060/tcp and 10000–10200/udp; deny everything else.
+   7881/tcp and 50000–50200/udp; deny everything else.
 2. **DNS.** Point the web, API and LiveKit names at the server.
 3. **Settings.** `cp infra/env/production.env.example infra/env/production.env` and fill in the names. For
    staging use `staging.env.example`. These files hold no secrets.

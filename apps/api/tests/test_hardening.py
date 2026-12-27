@@ -687,3 +687,22 @@ def test_caddy_reaches_this_stacks_livekit_and_keeps_server_only_sites():
     gitignore = (root / ".gitignore").read_text()
     assert "infra/caddy/sites/*.caddy" in gitignore and "infra/compose/docker-compose.local.yml" in gitignore
     assert "docker-compose.local.yml" in (root / "infra/deploy/deploy.sh").read_text()
+
+
+def test_the_sip_bridge_is_optional_and_shares_livekits_redis():
+    """Phone calls need LiveKit's SIP bridge. It starts only where a server has its configuration, so a fresh
+    install without a carrier trunk deploys unchanged; the bridge and LiveKit must use the same Redis."""
+    import pathlib
+
+    import yaml
+
+    root = pathlib.Path(__file__).parents[3]
+    compose = yaml.safe_load((root / "infra/compose/docker-compose.prod.yml").read_text())
+    sip = compose["services"]["sip"]
+    assert sip["profiles"] == ["sip"] and sip["image"].startswith("livekit/sip:v")
+    assert "../env/sip.${XV_DEPLOY_ENV:-production}.yaml:/sip/config.yaml:ro" in sip["volumes"]
+    deploy = (root / "infra/deploy/deploy.sh").read_text()
+    assert 'if [[ -f "$ROOT/infra/env/sip.$ENV_NAME.yaml" ]]' in deploy and "--profile sip" in deploy
+    example = yaml.safe_load((root / "infra/env/sip.production.yaml.example").read_text())
+    assert example["ws_url"] == "ws://xplovoice-livekit:7880" and example["redis"] == {"address": "redis:6379", "db": 2}
+    assert "infra/env/sip.*.yaml" in (root / ".gitignore").read_text()
