@@ -16,6 +16,7 @@ synthetic data only; never turn on Healthcare Mode with real patient data on it 
 | api | `xplovoice-api:<tag>` | through Caddy; `/metrics`, `/internal`, docs blocked |
 | voice-worker | `xplovoice-api:<tag>` | no |
 | livekit | `livekit/livekit-server` | 7881/tcp, 50000–50200/udp (media), signalling through Caddy |
+| sip (optional) | `livekit/sip` | 5060/udp+tcp (SIP), 10000–10200/udp (call audio); only with `infra/env/sip.<env>.yaml`, see [phone calls through Plivo](plivo-phone-calls.md) |
 | postgres, redis | pinned images | no |
 | clamav | `clamav/clamav` | no (scans knowledge-base uploads; about 1.5 GB of memory) |
 | migrate | `xplovoice-api:<tag>` | no (runs `alembic upgrade head` and exits) |
@@ -42,7 +43,7 @@ The tag is then just a label, such as the short commit. The web image takes `XV_
 
 1. **Server.** Ubuntu 24.04, Docker Engine with the Compose plugin, a non-root deploy user in the `docker` group,
    SSH keys only, unattended security upgrades on. Firewall (ufw): allow 22 (from your addresses), 80, 443,
-   7881/tcp and 50000–50200/udp; deny everything else.
+   7881/tcp and 50000–50200/udp, and for phone calls 5060/udp, 5060/tcp and 10000–10200/udp; deny everything else.
 2. **DNS.** Point the web, API and LiveKit names at the server.
 3. **Settings.** `cp infra/env/production.env.example infra/env/production.env` and fill in the names. For
    staging use `staging.env.example`. These files hold no secrets.

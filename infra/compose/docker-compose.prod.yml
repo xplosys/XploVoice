@@ -113,6 +113,28 @@ services:
     networks:
       default:
         aliases: [xplovoice-livekit]  # Caddy's upstream: unique even where another stack has a "livekit"
+    depends_on:
+      redis: { condition: service_healthy }  # LiveKit SIP talks to LiveKit over Redis (livekit.<env>.yaml `redis:`)
+    restart: unless-stopped
+    logging: *logging
+
+  # Phone calls through a SIP carrier (Plivo Zentrunk, ADR-0009): LiveKit SIP turns each SIP call into a LiveKit
+  # room participant. It reaches LiveKit over Redis and the API, so livekit.<env>.yaml must have the same `redis:`
+  # block. Config (API key and secret, never committed): infra/env/sip.<env>.yaml from sip.production.yaml.example.
+  # Off unless deploy.sh finds that file (profile `sip`). Firewall: 5060/udp+tcp and 10000-10200/udp.
+  sip:
+    profiles: [sip]
+    image: livekit/sip:${XV_LIVEKIT_SIP_TAG:-v1.30.0}
+    environment:
+      SIP_CONFIG_FILE: /etc/sip.yaml
+    volumes: ["../env/sip.${XV_DEPLOY_ENV:-production}.yaml:/etc/sip.yaml:ro"]
+    ports:
+      - "5060:5060/udp"
+      - "5060:5060/tcp"
+      - "10000-10200:10000-10200/udp"  # RTP; must match rtp_port in sip.<env>.yaml
+    depends_on:
+      redis: { condition: service_healthy }
+      livekit: { condition: service_started }
     restart: unless-stopped
     logging: *logging
 

@@ -11,6 +11,11 @@ rtc:
   use_external_ip: true
 keys:
   APIreplace-me: replace-with-the-livekit-api-secret-at-least-32-characters
+# Required for phone calls: LiveKit SIP (the `sip` service) and LiveKit talk over Redis, so both use this block.
+# Database 1 keeps LiveKit's keys apart from the API's (XV_REDIS_URL uses database 0).
+redis:
+  address: redis:6379
+  db: 1
 prometheus_port: 6789
 logging:
   level: info
