@@ -8,6 +8,7 @@ from .elevenlabs import ElevenLabsTTS
 from .mock import MockChat, MockSTT, MockTTS
 from .openai import OpenAIChat, OpenAISpeech, OpenAITranscribe
 from .piper import PiperTTS
+from .plivo import PlivoSTT, PlivoTTS
 from .sarvam import SarvamSTT, SarvamTTS
 
 REGISTRY: dict[tuple[str, str], LLMAdapter | STTAdapter | TTSAdapter] = {
@@ -19,6 +20,8 @@ REGISTRY: dict[tuple[str, str], LLMAdapter | STTAdapter | TTSAdapter] = {
     ("elevenlabs", "tts"): ElevenLabsTTS(),
     ("sarvam", "stt"): SarvamSTT(),
     ("sarvam", "tts"): SarvamTTS(),
+    ("plivo", "stt"): PlivoSTT(),
+    ("plivo", "tts"): PlivoTTS(),
     ("piper", "tts"): PiperTTS(),
     ("mock", "llm"): MockChat(),
     ("mock", "stt"): MockSTT(),

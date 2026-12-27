@@ -197,6 +197,7 @@ class ChainOut(BaseModel):
     events: int
     chains: int
     breaks: list[dict[str, Any]]
+    accepted: list[dict[str, Any]] = []  # reviewed breaks (core.audit.ACCEPTED_BREAKS)
 
 
 @router.post("/audit-chain/verify", response_model=ChainOut)

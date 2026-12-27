@@ -18,6 +18,11 @@ dump.rdb
 infra/env/*.env
 infra/env/secrets/
 infra/env/livekit.*.yaml
+infra/env/sip.*.yaml
 infra/env/.deployed-*
 backups/
 apps/api/backups/
+
+# Server-only Caddy sites and compose additions (infra/caddy/sites/README.md)
+infra/caddy/sites/*.caddy
+infra/compose/docker-compose.local.yml

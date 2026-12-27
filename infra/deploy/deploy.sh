@@ -6,10 +6,11 @@
 #
 # 0. First install (empty database): runs migrations, a first backup and a restore drill, which preflight expects.
 # 1. Pulls the tag (with XV_BUILD_ON_SERVER=true in the env file, builds it from this checkout instead) and runs
-#    the readiness checks (preflight) with the new image against the live database.
+#    the readiness checks (preflight --before-migrations) with the new image against the live database.
 #    Any blocking failure stops here, before anything changes.
 # 2. Takes an encrypted backup (the rollback point for data).
-# 3. Runs migrations, then restarts api, web and the voice worker on the new tag.
+# 3. Runs migrations, runs the readiness checks again (now requiring the exact migration head), then restarts api,
+#    web and the voice worker on the new tag.
 # 4. Waits for /readyz, then runs the smoke test against the public addresses.
 # 5. If 4 fails, switches the containers back to the previous tag. Migrations are not reversed automatically:
 #    every migration is written so the previous release still runs against it (expand, then contract in a later
@@ -20,6 +21,10 @@ ENV_NAME="${1:?usage: deploy.sh <staging|production> <image-tag>}"
 TAG="${2:?usage: deploy.sh <staging|production> <image-tag>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COMPOSE=(docker compose -f "$ROOT/infra/compose/docker-compose.prod.yml")
+# Server-only additions (not in git), e.g. attaching Caddy to another stack's network for a site in
+# infra/caddy/sites/. See docs/operations/deployment.md.
+LOCAL_COMPOSE="$ROOT/infra/compose/docker-compose.local.yml"
+[[ -f "$LOCAL_COMPOSE" ]] && COMPOSE+=(-f "$LOCAL_COMPOSE")
 STATE="$ROOT/infra/env/.deployed-$ENV_NAME"
 export XV_DEPLOY_ENV="$ENV_NAME"
 
@@ -57,7 +62,8 @@ fi
 
 # The backup service runs the checks: it has the release's code and, unlike the API, the backup secrets.
 echo "== Readiness checks with the new release"
-"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight || {
+# --before-migrations: the database may still be behind this release on its migration chain; step 3 migrates it.
+"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight --before-migrations || {
   echo "Preflight failed: nothing was changed." >&2
   exit 1
 }
@@ -70,7 +76,21 @@ if [ "$FIRST_INSTALL" = "false" ]; then
   "${COMPOSE[@]}" up -d --no-deps migrate
   "${COMPOSE[@]}" wait migrate
 fi
-"${COMPOSE[@]}" up -d --no-deps api web voice-worker backup livekit caddy
+
+# After migrating, every check again, now requiring the exact migration head. The running containers are still the
+# previous release, which runs against the migrated schema (migrations are expand-only), so stopping here is safe.
+echo "== Readiness checks after migrations"
+"${COMPOSE[@]}" run --rm --no-deps backup python -m xplovoice_api.ops preflight || {
+  echo "Post-migration checks failed: the previous release is still serving. Investigate before retrying." >&2
+  exit 1
+}
+SERVICES=(api web voice-worker backup livekit caddy)
+# Phone calls through your own SIP trunk: only when this server has a SIP bridge configuration.
+if [[ -f "$ROOT/infra/env/sip.$ENV_NAME.yaml" ]]; then
+  COMPOSE+=(--profile sip)
+  SERVICES+=(sip)
+fi
+"${COMPOSE[@]}" up -d --no-deps "${SERVICES[@]}"
 
 echo "== Waiting for the API"
 for _ in $(seq 1 60); do

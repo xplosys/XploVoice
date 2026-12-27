@@ -1,7 +1,8 @@
 # XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 """Operations command line (Phase 9). Run inside the API image or next to it:
 
-python -m xplovoice_api.ops preflight [--json]      readiness checks; exit 1 if a blocking check fails
+python -m xplovoice_api.ops preflight [--json] [--before-migrations]
+                                                  readiness checks; exit 1 if a blocking check fails
 python -m xplovoice_api.ops backup                  encrypted backup into XV_BACKUP_DIR, then prune
 python -m xplovoice_api.ops verify-backup [FILE]    restore drill of FILE (default: the newest backup)
 python -m xplovoice_api.ops decrypt-backup FILE OUT  decrypt FILE to a pg_restore custom-format dump OUT
@@ -38,6 +39,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     pf = sub.add_parser("preflight")
     pf.add_argument("--json", action="store_true")
+    pf.add_argument(
+        "--before-migrations",
+        action="store_true",
+        help="deploy check of a new release: a database behind it on the same migration chain passes",
+    )
     sub.add_parser("backup")
     vb = sub.add_parser("verify-backup")
     vb.add_argument("file", nargs="?")
@@ -62,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "preflight":
         with session_scope() as s:
             enable_platform_admin(s)
-            result = preflight.run(s)
+            result = preflight.run(s, before_migrations=a.before_migrations)
         _print(result, a.json)
         if not a.json:
             print(f"\n{result['blocking_failures']} blocking failure(s), {result['warnings']} warning(s).")

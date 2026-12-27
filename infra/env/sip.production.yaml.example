@@ -1,0 +1,16 @@
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+# LiveKit SIP bridge for phone calls through your own carrier trunk (ADR-0009). Copy to sip.<env>.yaml (never
+# committed): deploy.sh then starts the "sip" service. The key pair must be LiveKit's (livekit.<env>.yaml), and
+# livekit.<env>.yaml must have the same redis block. Open UDP/TCP 5060 and UDP 20000-20100 in the firewall, then
+# point your carrier's SIP trunk at this server's public address on port 5060.
+api_key: APIreplace-me
+api_secret: replace-with-the-livekit-api-secret-at-least-32-characters
+ws_url: ws://xplovoice-livekit:7880
+redis:
+  address: redis:6379
+  db: 2
+sip_port: 5060
+rtp_port: 20000-20100
+use_external_ip: true
+logging:
+  level: info

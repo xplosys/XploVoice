@@ -16,6 +16,7 @@ synthetic data only; never turn on Healthcare Mode with real patient data on it 
 | api | `xplovoice-api:<tag>` | through Caddy; `/metrics`, `/internal`, docs blocked |
 | voice-worker | `xplovoice-api:<tag>` | no |
 | livekit | `livekit/livekit-server` | 7881/tcp, 50000–50200/udp (media), signalling through Caddy |
+| sip (optional) | `livekit/sip` | 5060/udp+tcp (carrier signalling), 20000–20100/udp (call audio) |
 | postgres, redis | pinned images | no |
 | clamav | `clamav/clamav` | no (scans knowledge-base uploads; about 1.5 GB of memory) |
 | migrate | `xplovoice-api:<tag>` | no (runs `alembic upgrade head` and exits) |
@@ -27,6 +28,18 @@ pulled by tag. The backup image is the API image built with `docker build --targ
 client). Set the repository variable `XV_LIVEKIT_PUBLIC_URL` (for example `wss://voice.example.com`) before a
 release: the web image's Content-Security-Policy is fixed at build time, and without it browsers may only reach
 `ws://localhost:7880`, so test calls fail.
+
+**Other sites on the same server.** Caddy imports `infra/caddy/sites/*.caddy`, and `deploy.sh` adds
+`infra/compose/docker-compose.local.yml` when present. Both are server-only and not in git, so deploys never
+overwrite them: put other stacks' sites there, never in `infra/caddy/Caddyfile` (see
+[infra/caddy/sites/README.md](../../infra/caddy/sites/README.md)). XploVoice's own upstreams use stack-unique names
+(LiveKit is `xplovoice-livekit`), because Caddy may share a network with another stack's `livekit`.
+
+**Phone calls (optional).** To take and place calls through your own carrier's SIP trunk, copy
+`infra/env/sip.production.yaml.example` to `sip.production.yaml` (LiveKit's key pair), add the same `redis` block to
+`livekit.production.yaml` (see its example), and open 5060/udp+tcp and 20000–20100/udp. `deploy.sh` starts the `sip`
+service whenever that file exists. Before the first deploy with it, check nothing else on the server listens on
+those ports (`ss -lunpt`). Then add the trunk under Phone numbers and point the carrier at the server's address.
 
 **Without registry access.** With `XV_BUILD_ON_SERVER=true` in the env file, `deploy.sh` builds the three images
 from the code checked out on the server instead of pulling them (about 10 minutes, and at least 4 GB of memory).

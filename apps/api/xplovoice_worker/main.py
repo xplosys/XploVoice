@@ -128,6 +128,32 @@ class Worker:
             ACTIVE.dec()
 
 
+DEV_WORKER_KEY = "dev-only-worker-key"
+
+
+def setting(name: str, default: str | None = None) -> str | None:
+    """A secret the way the API reads it (core.config): the file $XV_SECRETS_DIR/<name> first, then the environment.
+    In production the compose file mounts secrets as files and sets none of them as environment variables."""
+    d = os.environ.get("XV_SECRETS_DIR")
+    if d and os.path.isfile(os.path.join(d, name)):
+        with open(os.path.join(d, name), encoding="utf-8") as f:
+            value = f.read().strip()
+        if value:
+            return value
+    return os.environ.get(name) or default
+
+
+def worker_key(environment: str) -> str:
+    """The key the API checks on every internal call. The development default is refused anywhere else, so a
+    missing secret stops the worker at start instead of failing every call with 401."""
+    key = setting("XV_WORKER_KEY")
+    if key:
+        return key
+    if environment not in ("development", "test"):
+        raise SystemExit("XV_WORKER_KEY is not set (no $XV_SECRETS_DIR/XV_WORKER_KEY file and no environment variable)")
+    return DEV_WORKER_KEY
+
+
 def main() -> None:
     logging.basicConfig(level=os.environ.get("XV_LOG_LEVEL", "INFO"), format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # request lines carry call ids, not useful at INFO
@@ -146,7 +172,7 @@ def main() -> None:
     w = Worker(
         redis_url=os.environ.get("XV_REDIS_URL", "redis://localhost:6379/0"),
         api_url=os.environ.get("XV_INTERNAL_API_URL", "http://localhost:8000"),
-        worker_key=os.environ.get("XV_WORKER_KEY", "dev-only-worker-key"),
+        worker_key=worker_key(env),
         max_calls=int(os.environ.get("XV_WORKER_MAX_CALLS", "4")),
         lease_seconds=float(os.environ.get("XV_WORKER_LEASE_SECONDS", "10")),
         heartbeat_seconds=float(os.environ.get("XV_WORKER_HEARTBEAT_SECONDS", "2")),

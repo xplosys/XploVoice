@@ -24,7 +24,7 @@ from xplovoice_api.modules.m03_ai.adapters.base import (
 )
 from xplovoice_api.modules.m03_ai.adapters.deepgram import DeepgramSTT
 from xplovoice_api.modules.m03_ai.adapters.elevenlabs import ElevenLabsTTS
-from xplovoice_api.modules.m03_ai.adapters.openai import OpenAIChat, OpenAITranscribe
+from xplovoice_api.modules.m03_ai.adapters.openai import OpenAIChat, OpenAISpeech, OpenAITranscribe, split_text
 from xplovoice_api.modules.m03_ai.adapters.sarvam import SarvamSTT, SarvamTTS
 
 REQ = LLMRequest(model="m", messages=[ChatMessage("system", "Be brief."), ChatMessage("user", "Namaste")])
@@ -150,6 +150,37 @@ def test_elevenlabs_returns_wav_audio_and_characters(transport):
     assert r.mime == "audio/wav" and wav_seconds(r.audio) == 0.1 and r.characters == 6
     assert seen[0].url.path == "/v1/text-to-speech/v1" and seen[0].headers["xi-api-key"] == "xik"
     assert seen[0].url.params["output_format"] == "pcm_16000"
+
+
+def test_groq_tts_splits_long_text_and_joins_wavs(transport):
+    seen, h = transport
+    h["fn"] = lambda r: httpx.Response(200, content=wav(0.5), headers={"content-type": "audio/wav"})
+    ep = Endpoint("https://api.groq.com/openai/v1", "gsk")
+    text = "Thank you for calling the clinic. " * 10  # about 340 characters, over Groq's 200 limit
+    r = asyncio.run(
+        OpenAISpeech().synthesize(ep, model="canopylabs/orpheus-v1-english", text=text, voice=None, language="en")
+    )
+    assert len(seen) == 2 and wav_seconds(r.audio) == 1.0 and r.characters == len(text)
+    bodies = [json.loads(s.content) for s in seen]
+    assert all(len(b["input"]) <= 200 and b["voice"] == "troy" and b["response_format"] == "wav" for b in bodies)
+    assert " ".join(b["input"] for b in bodies) == text.strip()
+    assert seen[0].url.path == "/openai/v1/audio/speech" and seen[0].headers["authorization"] == "Bearer gsk"
+
+
+def test_openai_transcribe_uploads_a_file_name_with_an_extension(transport):
+    seen, h = transport
+    h["fn"] = lambda r: httpx.Response(200, json={"text": "hi", "duration": 1.0})
+    ep = Endpoint("https://api.groq.com/openai/v1", "gsk")
+    asyncio.run(
+        OpenAITranscribe().transcribe(ep, model="whisper-large-v3-turbo", audio=wav(), mime="audio/wav", language="en")
+    )
+    asyncio.run(OpenAITranscribe().transcribe(ep, model="w", audio=b"x", mime="audio/webm;codecs=opus", language=None))
+    assert b'filename="audio.wav"' in seen[0].content and b'filename="audio.webm"' in seen[1].content
+
+
+def test_split_text_keeps_pieces_under_limit():
+    assert split_text("short", 200) == ["short"]
+    assert [len(p) for p in split_text("a" * 450, 200)] == [200, 200, 50]
 
 
 def test_sarvam_tts_decodes_base64_and_stt_meters_wav_length(transport):

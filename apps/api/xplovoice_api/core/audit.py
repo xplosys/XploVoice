@@ -53,6 +53,29 @@ def event_hash(
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+# Breaks the owner reviewed and accepted. Each is pinned by event id, chain, kind of problem and the event's stored
+# hash, so it matches that one stored event and nothing else; every other break still fails verification.
+# See docs/operations/audit-chain.md.
+ACCEPTED_BREAKS: tuple[dict[str, Any], ...] = (
+    {
+        # A failed sign-in on 2026-12-26 09:03 UTC, written before migration 0016: RLS hid the platform chain from
+        # the anonymous request, so it was stored without a link to the previous platform event (4). Its content is
+        # intact; only the link is missing. Accepted by the owner (Tausif, Xplosys) on 2026-12-26.
+        "id": 13,
+        "chain": "platform",
+        "problem": "link",
+        "event_hash": "f2e6ec473c88dadad8185ec4b9d31bbd2fde9c23012ddba7acf5aedaf6921b8f",
+    },
+)
+
+
+def _accepted(brk: dict[str, Any], stored_hash: str) -> bool:
+    return any(
+        (brk["id"], brk["chain"], brk["problem"], stored_hash) == (a["id"], a["chain"], a["problem"], a["event_hash"])
+        for a in ACCEPTED_BREAKS
+    )
+
+
 def verify_chain(session: Session) -> dict[str, Any]:
     """Recomputes every visible event's hash and its link to the one before it in the same chain (Phase 9: run
     by the readiness check, the admin console and the restore drill). Returns counts and the first breaks found;
@@ -60,6 +83,7 @@ def verify_chain(session: Session) -> dict[str, Any]:
     heads: dict[str | None, str | None] = {}
     events = 0
     breaks: list[dict[str, Any]] = []
+    accepted: list[dict[str, Any]] = []
     rows = session.execute(
         text(
             "select id, tenant_id, actor_user_id, actor_kind, action, resource_type, resource_id, result, reason, "
@@ -82,12 +106,22 @@ def verify_chain(session: Session) -> dict[str, Any]:
             meta=r.metadata or {},
             prev=r.prev_hash,
         )
+        brk = None
         if r.prev_hash != expected_prev:
-            breaks.append({"id": r.id, "chain": chain or "platform", "problem": "link"})
+            brk = {"id": r.id, "chain": chain or "platform", "problem": "link"}
         elif recomputed != r.event_hash:
-            breaks.append({"id": r.id, "chain": chain or "platform", "problem": "content"})
+            brk = {"id": r.id, "chain": chain or "platform", "problem": "content"}
+        if brk is not None:
+            # A link break is accepted only if the event's own content still matches its stored hash.
+            (accepted if _accepted(brk, r.event_hash) and recomputed == r.event_hash else breaks).append(brk)
         heads[chain] = r.event_hash
-    return {"ok": not breaks, "events": events, "chains": len(heads), "breaks": breaks[:20]}
+    return {
+        "ok": not breaks,
+        "events": events,
+        "chains": len(heads),
+        "breaks": breaks[:20],
+        "accepted": accepted,
+    }
 
 
 def record(
@@ -108,10 +142,9 @@ def record(
     meta = _clean(metadata or {})
     chain = str(tenant_id) if tenant_id else "platform"
     session.execute(text("select pg_advisory_xact_lock(hashtext(:c))"), {"c": "audit:" + chain})
-    prev = session.execute(
-        text("select event_hash from audit_log where tenant_id is not distinct from :t order by id desc limit 1"),
-        {"t": tenant_id},
-    ).scalar()
+    # Through audit_chain_head (migration 0016), not a plain select: RLS hides the platform chain from anyone but a
+    # platform admin, and an event linked to a chain head it could not see would break the chain.
+    prev = session.execute(text("select audit_chain_head(cast(:t as uuid))"), {"t": tenant_id}).scalar()
     h = event_hash(
         tenant_id=tenant_id,
         actor_user_id=actor_user_id,
