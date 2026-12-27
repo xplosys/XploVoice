@@ -28,6 +28,12 @@ client). Set the repository variable `XV_LIVEKIT_PUBLIC_URL` (for example `wss:/
 release: the web image's Content-Security-Policy is fixed at build time, and without it browsers may only reach
 `ws://localhost:7880`, so test calls fail.
 
+**Other sites on the same server.** Caddy imports `infra/caddy/sites/*.caddy`, and `deploy.sh` adds
+`infra/compose/docker-compose.local.yml` when present. Both are server-only and not in git, so deploys never
+overwrite them: put other stacks' sites there, never in `infra/caddy/Caddyfile` (see
+[infra/caddy/sites/README.md](../../infra/caddy/sites/README.md)). XploVoice's own upstreams use stack-unique names
+(LiveKit is `xplovoice-livekit`), because Caddy may share a network with another stack's `livekit`.
+
 **Without registry access.** With `XV_BUILD_ON_SERVER=true` in the env file, `deploy.sh` builds the three images
 from the code checked out on the server instead of pulling them (about 10 minutes, and at least 4 GB of memory).
 The tag is then just a label, such as the short commit. The web image takes `XV_LIVEKIT_URL` from the env file.

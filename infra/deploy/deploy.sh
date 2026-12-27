@@ -21,6 +21,10 @@ ENV_NAME="${1:?usage: deploy.sh <staging|production> <image-tag>}"
 TAG="${2:?usage: deploy.sh <staging|production> <image-tag>}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 COMPOSE=(docker compose -f "$ROOT/infra/compose/docker-compose.prod.yml")
+# Server-only additions (not in git), e.g. attaching Caddy to another stack's network for a site in
+# infra/caddy/sites/. See docs/operations/deployment.md.
+LOCAL_COMPOSE="$ROOT/infra/compose/docker-compose.local.yml"
+[[ -f "$LOCAL_COMPOSE" ]] && COMPOSE+=(-f "$LOCAL_COMPOSE")
 STATE="$ROOT/infra/env/.deployed-$ENV_NAME"
 export XV_DEPLOY_ENV="$ENV_NAME"
 

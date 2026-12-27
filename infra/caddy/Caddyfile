@@ -20,6 +20,12 @@
 	reverse_proxy api:8000
 }
 
+# By its stack-unique alias (docker-compose.prod.yml), never the bare service name: Caddy may also sit on other
+# stacks' networks (see sites/ below), where another LiveKit can answer to "livekit".
 {$XV_LIVEKIT_HOST} {
-	reverse_proxy livekit:7880
+	reverse_proxy xplovoice-livekit:7880
 }
+
+# Server-only sites (other stacks on the same host), kept out of git in infra/caddy/sites/*.caddy and mounted
+# read-only. Deploys unpack the repository over the checkout and never touch them. No files: nothing imported.
+import /etc/caddy/sites/*.caddy

@@ -670,3 +670,20 @@ def test_deploy_runs_the_checks_before_and_after_migrating():
     after = script.index("ops preflight ||", migrate)
     restart = script.index("up -d --no-deps api web voice-worker", after)
     assert before < migrate < after < restart
+
+
+def test_caddy_reaches_this_stacks_livekit_and_keeps_server_only_sites():
+    """Caddy shared a network with another stack whose LiveKit also answered to "livekit", so browser calls went to
+    the wrong server (401 invalid API key). Server-only sites live outside git so deploys cannot drop them."""
+    import pathlib
+
+    root = pathlib.Path(__file__).parents[3]
+    caddyfile = (root / "infra/caddy/Caddyfile").read_text()
+    compose = (root / "infra/compose/docker-compose.prod.yml").read_text()
+    assert "reverse_proxy xplovoice-livekit:7880" in caddyfile and "reverse_proxy livekit:" not in caddyfile
+    assert "aliases: [xplovoice-livekit]" in compose
+    assert "import /etc/caddy/sites/*.caddy" in caddyfile
+    assert "../caddy/sites:/etc/caddy/sites:ro" in compose
+    gitignore = (root / ".gitignore").read_text()
+    assert "infra/caddy/sites/*.caddy" in gitignore and "infra/compose/docker-compose.local.yml" in gitignore
+    assert "docker-compose.local.yml" in (root / "infra/deploy/deploy.sh").read_text()
