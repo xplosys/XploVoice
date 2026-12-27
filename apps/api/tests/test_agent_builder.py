@@ -490,3 +490,26 @@ def test_publication_history_is_append_only(client, owner_engine):
         assert upd.scalar_one() is False
         tpl = c.execute(text("select has_table_privilege('xplovoice_app', 'agent_templates', 'INSERT')"))
         assert tpl.scalar_one() is False
+
+
+def test_a_save_from_an_out_of_date_page_is_refused_not_silently_applied(client):
+    """Two editors (or two tabs) start from the same version. The second save must not undo the first one's change
+    by writing back its older settings: it gets a 409 and saves nothing."""
+    t = register(client)
+    a = create(client, t)
+    base = a["version_id"]
+    url = f"/v1/agents/{a['id']}"
+    first = client.put(url, headers=auth(t), json={
+        "name": a["name"], "config": a["config"] | {"greeting": "First editor"}, "base_version_id": base})
+    assert first.status_code == 200, first.text
+    stale = client.put(url, headers=auth(t), json={
+        "name": a["name"], "config": a["config"] | {"greeting": "Stale tab"}, "base_version_id": base})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "version_conflict"
+    now = client.get(url, headers=auth(t)).json()
+    assert now["version"] == first.json()["version"] and now["config"]["greeting"] == "First editor"
+    # Saving from the latest version works, and callers that send no base version keep the old behaviour.
+    ok = client.put(url, headers=auth(t), json={
+        "name": a["name"], "config": now["config"] | {"greeting": "Fresh"}, "base_version_id": now["version_id"]})
+    assert ok.status_code == 200, ok.text
+    assert save(client, t, ok.json(), greeting="No base")["config"]["greeting"] == "No base"

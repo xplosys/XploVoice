@@ -77,7 +77,9 @@ export function AgentBuilder({ agent, models, canEdit, knowledge = [], calendars
   function save() {
     setMsg({});
     start(async () => {
-      const r = await saveAgentAction(agent.id, { name, description, note, config: c });
+      // base_version_id: the API refuses the save if someone saved a newer version since this page loaded, instead of
+      // silently undoing their change with this page's older settings.
+      const r = await saveAgentAction(agent.id, { name, description, note, config: c, base_version_id: agent.version_id });
       setMsg(r);
       if (r.agent) { setNote(""); router.refresh(); }
     });

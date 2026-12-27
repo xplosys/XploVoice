@@ -264,6 +264,9 @@ class AgentUpdate(BaseModel):
     description: str = Field(default="", max_length=500)
     config: AgentConfig
     note: str | None = Field(default=None, max_length=200)  # what changed, shown in version history
+    # The version the editor was showing when the user started editing. When given and it is no longer the latest,
+    # someone else saved in between and this save would silently undo their change, so it is refused.
+    base_version_id: UUID | None = None
 
 
 class AgentOut(BaseModel):
