@@ -172,7 +172,14 @@ def _book(s: Session, c: ToolContext, a: BookIn) -> dict[str, Any]:
     cal = _calendar(s, c.cfg)
     if not a.additional and (existing := _existing_booking(s, c, a)):
         return existing
-    appt = wf.book(s, c.actor, cal.id, start=a.start, name=a.name, phone_number=a.phone, notes=a.notes)
+    # Without a number from the caller, keep the one they're calling from, so their next call finds this booking.
+    number = a.phone
+    if not number:
+        try:
+            number = wf.phone(_caller_number(s, c), c.actor.country)
+        except wf.WorkflowError:  # withheld or unusual caller ID: book without a number, as before
+            number = None
+    appt = wf.book(s, c.actor, cal.id, start=a.start, name=a.name, phone_number=number, notes=a.notes)
     return {"booked": True, **wf.appointment_payload(appt, cal)}
 
 
