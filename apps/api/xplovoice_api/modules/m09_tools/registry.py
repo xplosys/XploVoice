@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..m05_agents.schemas import AgentConfig
+from ..m08_calls.models import Call
 from ..m11_workflows import service as wf
 from ..m11_workflows.models import Appointment, BookingCalendar
 from ..m14_support import service as support
@@ -36,16 +37,31 @@ class BookIn(Strict):
     name: str = Field(min_length=1, max_length=120, description="The caller's name.")
     phone: str | None = Field(default=None, max_length=30, description="The caller's phone number, if given.")
     notes: str = Field(default="", max_length=500, description="What the appointment is for, briefly.")
+    additional: bool = Field(
+        default=False,
+        description="True only after you told the caller they already have an appointment and they said they want "
+        "another one for a different reason.",
+    )
 
 
 class RescheduleIn(Strict):
-    reference: str = Field(min_length=3, max_length=20, description="Booking reference, like A-7K3M9Q.")
+    reference: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=20,
+        description="Booking reference, like A-7K3M9Q. Leave out on a phone call to use the caller's own booking.",
+    )
     phone: str | None = Field(default=None, max_length=30, description="Phone number the booking was made with.")
     new_start: str = Field(description="New slot start from check_availability, YYYY-MM-DDTHH:MM.")
 
 
 class CancelIn(Strict):
-    reference: str = Field(min_length=3, max_length=20, description="Booking reference, like A-7K3M9Q.")
+    reference: str | None = Field(
+        default=None,
+        min_length=3,
+        max_length=20,
+        description="Booking reference, like A-7K3M9Q. Leave out on a phone call to use the caller's own booking.",
+    )
     phone: str | None = Field(default=None, max_length=30, description="Phone number the booking was made with.")
     reason: str = Field(default="", max_length=300)
 
@@ -117,14 +133,109 @@ def _check(s: Session, c: ToolContext, a: CheckAvailabilityIn) -> dict[str, Any]
     return wf.availability(s, _calendar(s, c.cfg), day)
 
 
+def _caller_number(s: Session, c: ToolContext) -> str | None:
+    """The other party's number on a phone call (the caller inbound, the person called outbound)."""
+    call = s.get(Call, c.actor.call_id) if c.actor.call_id else None
+    if not call or call.channel != "sip":
+        return None
+    return call.to_number if call.direction == "outbound" else call.from_number
+
+
+def _existing_booking(s: Session, c: ToolContext, a: BookIn) -> dict[str, Any] | None:
+    """An upcoming booking for this caller, so the agent says so instead of booking a duplicate. Matched by the
+    phone number the caller gave, or else the number they are calling from."""
+    numbers = set()
+    for raw in (a.phone, _caller_number(s, c)):
+        try:
+            if n := wf.phone(raw, c.actor.country):
+                numbers.add(n)
+        except wf.WorkflowError:
+            pass
+    if not numbers:
+        return None
+    appt = s.scalar(
+        select(Appointment)
+        .where(
+            Appointment.customer_phone.in_(numbers),
+            Appointment.status == "booked",
+            Appointment.starts_at > datetime.now(UTC),
+        )
+        .order_by(Appointment.starts_at)
+        .limit(1)
+    )
+    if not appt:
+        return None
+    cal = s.get(BookingCalendar, appt.calendar_id)
+    assert cal is not None
+    when = wf.say_time(appt.starts_at.astimezone(ZoneInfo(cal.timezone)))
+    return {
+        "booked": False,
+        "already_booked": True,
+        "existing_appointment": {"reference": appt.reference, "start": when},
+        "say": f"Tell the caller there is already an appointment booked with this number on {when}, and ask "
+        "whether they want to book another new appointment with the same number. If they say yes, call "
+        "book_appointment again with additional set to true. If they say no, give them the existing appointment's "
+        f"details: {when}, reference {appt.reference}.",
+    }
+
+
 def _book(s: Session, c: ToolContext, a: BookIn) -> dict[str, Any]:
     cal = _calendar(s, c.cfg)
-    appt = wf.book(s, c.actor, cal.id, start=a.start, name=a.name, phone_number=a.phone, notes=a.notes)
+    if not a.additional and (existing := _existing_booking(s, c, a)):
+        return existing
+    # Without a number from the caller, keep the one they're calling from, so their next call finds this booking.
+    number = a.phone
+    if not number:
+        try:
+            number = wf.phone(_caller_number(s, c), c.actor.country)
+        except wf.WorkflowError:  # withheld or unusual caller ID: book without a number, as before
+            number = None
+    appt = wf.book(s, c.actor, cal.id, start=a.start, name=a.name, phone_number=number, notes=a.notes)
     return {"booked": True, **wf.appointment_payload(appt, cal)}
 
 
+def _callers_booking(s: Session, c: ToolContext, reference: str | None, phone: str | None) -> Appointment:
+    """The booking a caller means: by its reference (checked against the phone number, as before), or, without one,
+    the next upcoming booking made with the number they are calling from. A caller ID identifies the caller."""
+    if reference:
+        return wf.find_appointment(s, reference, phone or _caller_number(s, c), c.actor.country)
+    try:
+        number = wf.phone(_caller_number(s, c), c.actor.country)
+    except wf.WorkflowError:
+        number = None
+    if not number:
+        raise wf.WorkflowError("reference_needed", "Ask the caller for their booking reference.")
+    found = s.scalars(
+        select(Appointment)
+        .where(
+            Appointment.customer_phone == number,
+            Appointment.status == "booked",
+            Appointment.starts_at > datetime.now(UTC),
+        )
+        .order_by(Appointment.starts_at)
+        .limit(5)
+    ).all()
+    if not found:
+        raise wf.WorkflowError("not_found", "There is no upcoming appointment booked with this phone number.")
+    if len(found) > 1:  # don't guess: the caller picks, and the agent calls again with that reference
+        cals = {
+            x.id: x
+            for x in s.scalars(select(BookingCalendar).where(BookingCalendar.id.in_({a.calendar_id for a in found})))
+        }
+        options = "; ".join(
+            f"{wf.say_time(a.starts_at.astimezone(ZoneInfo(cals[a.calendar_id].timezone)))} (reference {a.reference})"
+            for a in found
+        )
+        raise wf.WorkflowError(
+            "which_booking",
+            f"This number has {len(found)} upcoming appointments: {options}. Ask the caller which one they mean, "
+            "then call again with its reference.",
+        )
+    return found[0]
+
+
 def _reschedule(s: Session, c: ToolContext, a: RescheduleIn) -> dict[str, Any]:
-    appt = wf.find_appointment(s, a.reference, a.phone, c.actor.country)
+    appt = _callers_booking(s, c, a.reference, a.phone)
     appt = wf.reschedule(s, c.actor, appt, a.new_start)
     cal = s.get(BookingCalendar, appt.calendar_id)
     assert cal is not None
@@ -132,9 +243,17 @@ def _reschedule(s: Session, c: ToolContext, a: RescheduleIn) -> dict[str, Any]:
 
 
 def _cancel(s: Session, c: ToolContext, a: CancelIn) -> dict[str, Any]:
-    appt = wf.find_appointment(s, a.reference, a.phone, c.actor.country)
+    appt = _callers_booking(s, c, a.reference, a.phone)
     appt = wf.cancel(s, c.actor, appt, a.reason)
-    return {"cancelled": True, "reference": appt.reference}
+    cal = s.get(BookingCalendar, appt.calendar_id)
+    assert cal is not None
+    when = wf.say_time(appt.starts_at.astimezone(ZoneInfo(cal.timezone)))
+    return {
+        "cancelled": True,
+        "reference": appt.reference,
+        "start": when,
+        "say": f"Confirm to the caller that their appointment on {when} (reference {appt.reference}) is cancelled.",
+    }
 
 
 def _lead(s: Session, c: ToolContext, a: LeadIn) -> dict[str, Any]:
@@ -148,11 +267,17 @@ def _lead(s: Session, c: ToolContext, a: LeadIn) -> dict[str, Any]:
         when = when if when.tzinfo else when.replace(tzinfo=tz)
     elif a.wants_callback:
         when = datetime.now(UTC) + timedelta(hours=1)
+    number = a.phone
+    if not number:  # the number they're calling from, so sales can call back
+        try:
+            number = wf.phone(_caller_number(s, c), c.actor.country)
+        except wf.WorkflowError:
+            number = None
     lead, fu = wf.create_lead(
         s,
         c.actor,
         name=a.name,
-        phone_number=a.phone,
+        phone_number=number,
         email=a.email,
         company=a.company,
         interest=a.interest,
@@ -164,6 +289,7 @@ def _lead(s: Session, c: ToolContext, a: LeadIn) -> dict[str, Any]:
         "lead_created": True,
         "lead_id": str(lead.id),
         "qualification_score": lead.score,
+        "rating": "hot" if lead.score >= 75 else "warm" if lead.score >= 50 else "cold",
         "callback_scheduled": fu is not None,
     }
 
@@ -231,7 +357,8 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "book_appointment",
             "Book an appointment",
-            "Book a free slot returned by check_availability. Confirm the time and name with the caller first.",
+            "Book a free slot returned by check_availability. Confirm the time and name with the caller first. If the "
+            "caller already has an upcoming appointment, it tells you instead of booking.",
             BookIn,
             _book,
             "M11",
@@ -239,7 +366,8 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "reschedule_appointment",
             "Reschedule an appointment",
-            "Move an existing booking to another free slot. Needs the booking reference.",
+            "Move an existing booking to another free slot. On a phone call it finds the caller's own upcoming "
+            "booking by their number; otherwise it needs the booking reference.",
             RescheduleIn,
             _reschedule,
             "M11",
@@ -247,7 +375,8 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "cancel_appointment",
             "Cancel an appointment",
-            "Cancel an existing booking. Needs the booking reference. Confirm with the caller first.",
+            "Cancel an existing booking. On a phone call it finds the caller's own upcoming booking by their number; "
+            "otherwise it needs the booking reference. Confirm with the caller first, then tell them it is cancelled.",
             CancelIn,
             _cancel,
             "M11",
@@ -256,7 +385,8 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "create_lead",
             "Capture a lead",
-            "Save an interested caller as a sales lead, with what they need, budget and timeline if they said.",
+            "Save a caller who makes an enquiry as a sales lead, with what they asked about, budget and timeline "
+            "if they said. On a phone call the number they are calling from is saved for the sales team.",
             LeadIn,
             _lead,
             "M11",

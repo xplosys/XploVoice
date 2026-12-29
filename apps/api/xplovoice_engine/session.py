@@ -45,6 +45,9 @@ MESSAGES = {
     "resumed": "Sorry about that, I'm back. Please go on.",
     "opted_out": "Understood. We won't call you again. Goodbye.",
     "transfer_failed": "Sorry, I couldn't connect you. I'll pass your message to the team so they can call you back.",
+    # Never leave the caller in silence: when the model returns nothing, or a step fails for one turn.
+    "no_reply": "Sorry, I didn't quite get that. Could you say it once more?",
+    "hiccup": "Sorry, I had a small problem there. Could you please repeat that?",
 }
 DECLINE_WORDS = frozenset({"no", "nope", "don't", "dont", "not", "nahi", "nahin", "mat"})
 KEYPAD_PAUSE_S = 2.0
@@ -271,6 +274,7 @@ class CallSession:
         spoken: list[str] = []
         progress = {"clause": "", "played": 0, "total": 0}
         self._set_state("thinking")
+        used_llm = False
         try:
             if utt is not None or typed is not None:
                 if typed is not None:
@@ -289,10 +293,16 @@ class CallSession:
                 if trigger:
                     self._escalate(trigger)
                     return
+                used_llm = bool(text)
                 source: AsyncIterator[str] = self._llm_clauses(m) if text else self._preset_clauses(self.msg["unclear"])
             else:
                 source = self._preset_clauses(preset or "")
             await self._speak(source, m, t0, spoken, progress)
+            if used_llm and not spoken:  # the model answered with nothing (or only ran a tool): don't go quiet
+                log.warning("call %s: empty reply on turn %s", self.boot.call_id, self.turn_no)
+                self._event("empty_reply", {"turn": self.turn_no})
+                EVENTS.labels("empty_reply").inc()
+                await self._speak(self._preset_clauses(self.msg["no_reply"]), m, t0, spoken, progress)
             m.response_complete_ms = self._wall_ms(t0)
         except asyncio.CancelledError:
             m.interrupted = True
@@ -309,6 +319,13 @@ class CallSession:
                 self.end("no_provider", "failed")
         except CallEndedError:
             self.end("user_ended")
+        except Exception:  # one failed turn (a provider error, a timeout): apologise instead of going silent
+            log.exception("call %s: turn %s failed", self.boot.call_id, self.turn_no)
+            self._event("turn_failed", {"turn": self.turn_no})
+            EVENTS.labels("turn_failed").inc()
+            if not self.ended.is_set() and not self.closing:
+                with contextlib.suppress(Exception):
+                    await self._speak(self._preset_clauses(self.msg["hiccup"]), m, t0, spoken, progress)
         finally:
             if progress["clause"] and progress["total"]:
                 words = progress["clause"].split()
@@ -493,8 +510,14 @@ class CallSession:
                         m.tts_first_audio_ms = self._wall_ms(t)
                         m.providers["tts"] = f"{r.provider} / {r.model}"
                     await queue.put((clause, from_wav(r.audio or b"")))
-            finally:
-                await queue.put(None)
+            except asyncio.CancelledError:
+                # The reply was cut off (barge-in, hang-up): nobody reads the queue any more. Waiting to put the end
+                # marker on a full queue would never return, freezing the call in silence until its time limit.
+                raise
+            except BaseException:
+                await queue.put(None)  # the reader is still there: wake it so it surfaces the error
+                raise
+            await queue.put(None)
 
         producer = asyncio.create_task(produce())
         try:

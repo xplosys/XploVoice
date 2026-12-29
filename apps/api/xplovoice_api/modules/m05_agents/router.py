@@ -243,8 +243,14 @@ def read_agent(agent_id: UUID, ctx: Ctx = Depends(require(Perm.AGENTS_READ))) ->
 
 @router.put("/v1/agents/{agent_id}", response_model=AgentOut)
 def update_agent(agent_id: UUID, data: AgentUpdate, ctx: Ctx = Depends(require(Perm.AGENTS_MANAGE))) -> AgentOut:
-    a, _ = get_agent(ctx, agent_id)
+    a, latest = get_agent(ctx, agent_id)
     _not_archived(a)
+    if data.base_version is not None and data.base_version != latest.version:
+        raise conflict(
+            "agent_changed",
+            f"This agent was changed to version {latest.version} after you opened it (version {data.base_version}). "
+            "Reload the page to see the latest version, then make your change again.",
+        )
     a.name, a.description = data.name.strip(), data.description.strip()
     v, created = _save_version(ctx, a, data.config, data.note)
     if created:

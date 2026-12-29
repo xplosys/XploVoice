@@ -10,6 +10,10 @@ rtc:
   node_ip: 127.0.0.1   # browsers on this machine reach media at localhost
 keys:
   devkey: dev-only-livekit-secret-change-me-0123456789
+# LiveKit SIP (compose profile `sip`) reaches LiveKit over Redis; database 1 keeps LiveKit's keys apart from the API's.
+redis:
+  address: redis:6379
+  db: 1
 logging:
   level: info
 room:

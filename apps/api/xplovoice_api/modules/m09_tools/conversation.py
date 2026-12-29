@@ -63,6 +63,8 @@ def tool_detail(name: str, status: str, result: Any) -> dict[str, Any] | None:
     keys = _DETAIL_KEYS.get(name)
     if not keys or status != "succeeded" or not isinstance(result, dict):
         return None
+    if result.get("booked") is False:  # the caller already had a booking: nothing was created
+        return None
     out = {k: result[k] for k in keys if result.get(k) is not None}
     return out or None
 

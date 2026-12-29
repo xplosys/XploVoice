@@ -207,6 +207,21 @@ def test_saving_creates_immutable_versions_and_skips_unchanged_saves(client):
     assert v1["config"]["greeting"] != "Hi!"
 
 
+def test_save_from_an_out_of_date_editor_is_refused(client):
+    """A tab opened on version 2 must not overwrite version 3 (it sends the whole configuration)."""
+    t = register(client)
+    a = create(client, t)
+    b = save(client, t, a, greeting="Hi!")  # version 2
+    c = save(client, t, b, greeting="Hello!")  # version 3, from another tab
+    url = f"/v1/agents/{a['id']}"
+    stale = client.put(url, headers=auth(t), json={"name": b["name"], "config": b["config"], "base_version": 2})
+    assert stale.status_code == 409 and "version 3" in stale.text
+    assert client.get(url, headers=auth(t)).json()["config"]["greeting"] == "Hello!"
+    body = {"name": c["name"], "config": c["config"] | {"greeting": "Hey"}, "base_version": 3}
+    ok = client.put(url, headers=auth(t), json=body)
+    assert ok.status_code == 200 and ok.json()["version"] == 4
+
+
 # ---------------------------------------------------------------------------------------------------- lifecycle
 def test_lifecycle_test_publish_pause_resume(client, owner_engine):
     t = register(client)

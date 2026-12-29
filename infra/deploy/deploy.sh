@@ -84,7 +84,9 @@ echo "== Readiness checks after migrations"
   echo "Post-migration checks failed: the previous release is still serving. Investigate before retrying." >&2
   exit 1
 }
-SERVICES=(api web voice-worker backup livekit caddy)
+# The voice worker is restarted last and on its own: the old one drains for up to its 15-minute stop grace period
+# so calls in progress can finish, and Compose would otherwise hold the new api and web until it exits.
+SERVICES=(api web backup livekit caddy)
 # Phone calls through your own SIP trunk: only when this server has a SIP bridge configuration.
 if [[ -f "$ROOT/infra/env/sip.$ENV_NAME.yaml" ]]; then
   COMPOSE+=(--profile sip)
@@ -99,6 +101,9 @@ for _ in $(seq 1 60); do
   fi
   sleep 2
 done
+
+echo "== Voice worker (the old one finishes its calls first; the app is already serving the new release)"
+"${COMPOSE[@]}" up -d --no-deps voice-worker
 
 echo "== Smoke test"
 # On a first install (or new names) Caddy is still obtaining certificates for a minute or so: give it up to
@@ -122,6 +127,7 @@ echo "Smoke test failed." >&2
 if [ -n "$PREVIOUS" ]; then
   echo "Rolling back to $PREVIOUS" >&2
   export XV_IMAGE_TAG="$PREVIOUS"
-  "${COMPOSE[@]}" up -d --no-deps api web voice-worker backup
+  "${COMPOSE[@]}" up -d --no-deps api web backup
+  "${COMPOSE[@]}" up -d --no-deps voice-worker
 fi
 exit 1
