@@ -152,6 +152,23 @@ def test_barge_in_cuts_reply_and_keeps_only_spoken_words():
     assert len(ch.heard) / 32000 < 30
 
 
+def test_barge_in_during_a_long_many_clause_reply_does_not_freeze_the_call():
+    """A long reply is synthesized ahead of playback until the clause queue is full. Interrupting it then must still
+    stop the reply at once: the agent answers the caller's next words and notices the hang-up, instead of sitting in
+    silence until the call's time limit (a 46-word answer froze a phone call this way)."""
+    long_reply = " ".join(f"Clause {i} has a few words." for i in range(12))
+    be = FakeBackend(reply=long_reply)
+    reason, ch = run(
+        be, [silence(1500), tone(800), silence(3000), tone(1000), silence(6000)], b=boot(max_call_seconds=3000)
+    )
+    assert reason == "caller_hangup"
+    assert any(e["type"] == "barge_in" for e in be.events)
+    agent = agent_lines(be)
+    assert agent[1]["interrupted"] and len(agent) == 3  # greeting, the cut reply, then the reply to turn 2
+    assert len(be.llm_messages) == 2  # the caller's second turn got its own reply
+    assert be.llm_messages[1][-1]["content"] == "caller turn 2"
+
+
 def test_short_backchannel_does_not_interrupt():
     be = FakeBackend(reply=" ".join(["word"] * 20) + ".")
     run(be, [silence(1500), tone(800), silence(2000), tone(100), silence(6000)])
