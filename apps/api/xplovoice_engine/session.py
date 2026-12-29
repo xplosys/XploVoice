@@ -510,8 +510,14 @@ class CallSession:
                         m.tts_first_audio_ms = self._wall_ms(t)
                         m.providers["tts"] = f"{r.provider} / {r.model}"
                     await queue.put((clause, from_wav(r.audio or b"")))
-            finally:
-                await queue.put(None)
+            except asyncio.CancelledError:
+                # The reply was cut off (barge-in, hang-up): nobody reads the queue any more. Waiting to put the end
+                # marker on a full queue would never return, freezing the call in silence until its time limit.
+                raise
+            except BaseException:
+                await queue.put(None)  # the reader is still there: wake it so it surfaces the error
+                raise
+            await queue.put(None)
 
         producer = asyncio.create_task(produce())
         try:
