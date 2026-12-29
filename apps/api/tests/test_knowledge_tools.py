@@ -324,6 +324,45 @@ def test_tools_run_only_when_granted_enabled_valid_and_never_twice(client, owner
     assert statuses.count("rejected") == 4 and statuses.count("succeeded") == 2 and statuses.count("failed") == 1
 
 
+def test_booking_says_when_the_caller_already_has_an_appointment(client, owner_engine):
+    """A caller with an upcoming booking hears about it, and a second one is booked only for a different reason."""
+    t = register(client)
+    actor, cfg, vid, _ = _actor_cfg(client, t, owner_engine, tools=["check_availability", "book_appointment"])
+
+    def ex(key, args):
+        return run(
+            tools.execute(
+                actor=actor,
+                cfg=cfg,
+                version_id=vid,
+                key=key,
+                args=args,
+                idempotency_key=uuid.uuid4().hex,
+                business_name="Acme",
+            )
+        )
+
+    slots = ex("check_availability", {}).result["slots"]
+    first = ex("book_appointment", {"start": slots[0]["start"], "name": "Ravi", "phone": "+919812345678"})
+    assert first.status == "succeeded" and first.result["booked"] is True
+    # Same caller again: nothing booked, the agent is told about the existing appointment.
+    dup = ex("book_appointment", {"start": slots[1]["start"], "name": "Ravi", "phone": "09812345678"})
+    assert dup.status == "succeeded" and dup.result["booked"] is False and dup.result["already_booked"] is True
+    assert dup.result["existing_appointment"]["reference"] == first.result["reference"]
+    assert "different reason" in dup.result["say"]
+    assert len(client.get("/v1/appointments", headers=h(t)).json()) == 1
+    # The caller wants another one for something else: booked.
+    extra = ex(
+        "book_appointment",
+        {"start": slots[1]["start"], "name": "Ravi", "phone": "+919812345678", "notes": "Eye test", "additional": True},
+    )
+    assert extra.status == "succeeded" and extra.result["booked"] is True
+    # Someone else books as before.
+    other = ex("book_appointment", {"start": slots[2]["start"], "name": "Meera", "phone": "+919898989898"})
+    assert other.result["booked"] is True
+    assert len(client.get("/v1/appointments", headers=h(t)).json()) == 3
+
+
 def test_sensitive_actions_wait_for_a_person(client, owner_engine):
     t = register(client)
     operator = invite_and_join(client, t, "operator")

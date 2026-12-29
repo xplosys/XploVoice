@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..m05_agents.schemas import AgentConfig
+from ..m08_calls.models import Call
 from ..m11_workflows import service as wf
 from ..m11_workflows.models import Appointment, BookingCalendar
 from ..m14_support import service as support
@@ -36,6 +37,11 @@ class BookIn(Strict):
     name: str = Field(min_length=1, max_length=120, description="The caller's name.")
     phone: str | None = Field(default=None, max_length=30, description="The caller's phone number, if given.")
     notes: str = Field(default="", max_length=500, description="What the appointment is for, briefly.")
+    additional: bool = Field(
+        default=False,
+        description="True only after you told the caller they already have an appointment and they said they want "
+        "another one for a different reason.",
+    )
 
 
 class RescheduleIn(Strict):
@@ -117,8 +123,55 @@ def _check(s: Session, c: ToolContext, a: CheckAvailabilityIn) -> dict[str, Any]
     return wf.availability(s, _calendar(s, c.cfg), day)
 
 
+def _caller_number(s: Session, c: ToolContext) -> str | None:
+    """The other party's number on a phone call (the caller inbound, the person called outbound)."""
+    call = s.get(Call, c.actor.call_id) if c.actor.call_id else None
+    if not call or call.channel != "sip":
+        return None
+    return call.to_number if call.direction == "outbound" else call.from_number
+
+
+def _existing_booking(s: Session, c: ToolContext, a: BookIn) -> dict[str, Any] | None:
+    """An upcoming booking for this caller, so the agent says so instead of booking a duplicate. Matched by the
+    phone number the caller gave, or else the number they are calling from."""
+    numbers = set()
+    for raw in (a.phone, _caller_number(s, c)):
+        try:
+            if n := wf.phone(raw, c.actor.country):
+                numbers.add(n)
+        except wf.WorkflowError:
+            pass
+    if not numbers:
+        return None
+    appt = s.scalar(
+        select(Appointment)
+        .where(
+            Appointment.customer_phone.in_(numbers),
+            Appointment.status == "booked",
+            Appointment.starts_at > datetime.now(UTC),
+        )
+        .order_by(Appointment.starts_at)
+        .limit(1)
+    )
+    if not appt:
+        return None
+    cal = s.get(BookingCalendar, appt.calendar_id)
+    assert cal is not None
+    when = wf.say_time(appt.starts_at.astimezone(ZoneInfo(cal.timezone)))
+    return {
+        "booked": False,
+        "already_booked": True,
+        "existing_appointment": {"reference": appt.reference, "start": when},
+        "say": f"Tell the caller they already have an appointment on {when}. Ask whether they want another "
+        "appointment for a different reason, or want to change or cancel the existing one. Book a new one only "
+        "if they want it for a different reason, calling book_appointment again with additional set to true.",
+    }
+
+
 def _book(s: Session, c: ToolContext, a: BookIn) -> dict[str, Any]:
     cal = _calendar(s, c.cfg)
+    if not a.additional and (existing := _existing_booking(s, c, a)):
+        return existing
     appt = wf.book(s, c.actor, cal.id, start=a.start, name=a.name, phone_number=a.phone, notes=a.notes)
     return {"booked": True, **wf.appointment_payload(appt, cal)}
 
@@ -231,7 +284,8 @@ TOOLS: dict[str, ToolDef] = {
         ToolDef(
             "book_appointment",
             "Book an appointment",
-            "Book a free slot returned by check_availability. Confirm the time and name with the caller first.",
+            "Book a free slot returned by check_availability. Confirm the time and name with the caller first. If the "
+            "caller already has an upcoming appointment, it tells you instead of booking.",
             BookIn,
             _book,
             "M11",
