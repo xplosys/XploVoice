@@ -297,3 +297,31 @@ def test_backend_passes_tool_events_and_notices_to_the_session():
     said, tools, notices, info = asyncio.run(go())
     assert said == ["One moment."] and tools[0]["status"] == "succeeded"
     assert notices == [{"code": "tools_unavailable", "message": "x"}] and info["provider"] == "Mock"
+
+
+def test_empty_model_reply_is_never_silence():
+    """A model that answers with nothing (or only runs a tool) must not leave the caller in silence."""
+    be = FakeBackend(reply="")
+    reason, _ = run(be, [silence(2500), tone(900), silence(4000)])
+    assert reason == "caller_hangup"
+    assert agent_lines(be)[-1]["text"] == MESSAGES["no_reply"]
+    assert any(e["type"] == "empty_reply" for e in be.events)
+
+
+class FlakyBackend(FakeBackend):
+    """The first speech-to-text request fails with an unexpected error (a timeout, a 500)."""
+
+    async def stt(self, wav, language, request_id):
+        if self.stt_calls == 0:
+            self.stt_calls += 1
+            raise RuntimeError("upstream timeout")
+        return await super().stt(wav, language, request_id)
+
+
+def test_a_failed_turn_apologises_and_the_call_goes_on():
+    be = FlakyBackend()
+    reason, _ = run(be, [silence(2500), tone(900), silence(4000), tone(900), silence(4000)])
+    assert reason == "caller_hangup"
+    texts = [a["text"] for a in agent_lines(be)]
+    assert texts[1] == MESSAGES["hiccup"] and texts[-1] == be.reply
+    assert any(e["type"] == "turn_failed" for e in be.events)
