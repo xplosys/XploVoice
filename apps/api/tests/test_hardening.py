@@ -668,8 +668,22 @@ def test_deploy_runs_the_checks_before_and_after_migrating():
     before = script.index("ops preflight --before-migrations")
     migrate = script.index("wait migrate", before)
     after = script.index("ops preflight ||", migrate)
-    restart = script.index("up -d --no-deps api web voice-worker", after)
+    restart = script.index('up -d --no-deps "${SERVICES[@]}"', after)
     assert before < migrate < after < restart
+
+
+def test_deploy_does_not_hold_the_app_while_the_voice_worker_drains():
+    """The old voice worker may take its 15-minute grace period to stop. Restarting it with api and web made Compose
+    leave the new app stopped meanwhile (a 10-minute outage), so it restarts on its own after the API is ready."""
+    import pathlib
+    import re
+
+    script = (pathlib.Path(__file__).parents[3] / "infra/deploy/deploy.sh").read_text()
+    services = re.search(r"^SERVICES=\((.*)\)$", script, re.M)
+    assert services and "voice-worker" not in services.group(1).split() and "api" in services.group(1).split()
+    ready = script.index("== Waiting for the API")
+    worker = script.index("up -d --no-deps voice-worker", ready)
+    assert ready < worker < script.index("== Smoke test")
 
 
 def test_caddy_reaches_this_stacks_livekit_and_keeps_server_only_sites():
