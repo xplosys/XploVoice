@@ -406,6 +406,15 @@ def test_phone_caller_cancels_their_own_booking_and_enquiries_become_leads(clien
     assert lead.status == "succeeded" and lead.result["rating"] == "hot" and lead.result["qualification_score"] == 75
     leads = client.get("/v1/leads", headers=h(t)).json()
     assert leads[0]["phone"] == "+919812345678"
+    # Two upcoming bookings on one number: the agent is told to ask which one, nothing is cancelled.
+    caller["number"] = "+919700000001"
+    slots = ex("check_availability", {}).result["slots"]
+    a1 = ex("book_appointment", {"start": slots[1]["start"], "name": "Asha"})
+    a2 = ex("book_appointment", {"start": slots[2]["start"], "name": "Asha", "additional": True})
+    which = ex("cancel_appointment", {})
+    assert which.result["error"] == "which_booking" and a2.result["reference"] in which.result["message"]
+    picked = ex("cancel_appointment", {"reference": a1.result["reference"]})
+    assert picked.result["cancelled"] is True and picked.result["reference"] == a1.result["reference"]
 
 
 def test_sensitive_actions_wait_for_a_person(client, owner_engine):

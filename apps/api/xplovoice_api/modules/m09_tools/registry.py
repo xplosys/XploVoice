@@ -205,7 +205,7 @@ def _callers_booking(s: Session, c: ToolContext, reference: str | None, phone: s
         number = None
     if not number:
         raise wf.WorkflowError("reference_needed", "Ask the caller for their booking reference.")
-    appt = s.scalar(
+    found = s.scalars(
         select(Appointment)
         .where(
             Appointment.customer_phone == number,
@@ -213,11 +213,25 @@ def _callers_booking(s: Session, c: ToolContext, reference: str | None, phone: s
             Appointment.starts_at > datetime.now(UTC),
         )
         .order_by(Appointment.starts_at)
-        .limit(1)
-    )
-    if not appt:
+        .limit(5)
+    ).all()
+    if not found:
         raise wf.WorkflowError("not_found", "There is no upcoming appointment booked with this phone number.")
-    return appt
+    if len(found) > 1:  # don't guess: the caller picks, and the agent calls again with that reference
+        cals = {
+            x.id: x
+            for x in s.scalars(select(BookingCalendar).where(BookingCalendar.id.in_({a.calendar_id for a in found})))
+        }
+        options = "; ".join(
+            f"{wf.say_time(a.starts_at.astimezone(ZoneInfo(cals[a.calendar_id].timezone)))} (reference {a.reference})"
+            for a in found
+        )
+        raise wf.WorkflowError(
+            "which_booking",
+            f"This number has {len(found)} upcoming appointments: {options}. Ask the caller which one they mean, "
+            "then call again with its reference.",
+        )
+    return found[0]
 
 
 def _reschedule(s: Session, c: ToolContext, a: RescheduleIn) -> dict[str, Any]:
