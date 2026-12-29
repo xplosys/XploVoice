@@ -349,7 +349,7 @@ def test_booking_says_when_the_caller_already_has_an_appointment(client, owner_e
     dup = ex("book_appointment", {"start": slots[1]["start"], "name": "Ravi", "phone": "09812345678"})
     assert dup.status == "succeeded" and dup.result["booked"] is False and dup.result["already_booked"] is True
     assert dup.result["existing_appointment"]["reference"] == first.result["reference"]
-    assert "different reason" in dup.result["say"]
+    assert "another new appointment with the same number" in dup.result["say"]
     assert len(client.get("/v1/appointments", headers=h(t)).json()) == 1
     # The caller wants another one for something else: booked.
     extra = ex(
@@ -361,6 +361,51 @@ def test_booking_says_when_the_caller_already_has_an_appointment(client, owner_e
     other = ex("book_appointment", {"start": slots[2]["start"], "name": "Meera", "phone": "+919898989898"})
     assert other.result["booked"] is True
     assert len(client.get("/v1/appointments", headers=h(t)).json()) == 3
+
+
+def test_phone_caller_cancels_their_own_booking_and_enquiries_become_leads(client, owner_engine, monkeypatch):
+    """On a phone call the caller's number finds their booking (no reference needed) and goes on their lead."""
+    from xplovoice_api.modules.m09_tools import registry
+
+    t = register(client)
+    actor, cfg, vid, _ = _actor_cfg(
+        client, t, owner_engine, tools=["check_availability", "book_appointment", "cancel_appointment", "create_lead"]
+    )
+    client.put("/v1/tools/cancel_appointment/policy", headers=h(t), json={"enabled": True, "require_approval": False})
+    caller = {"number": None}
+    monkeypatch.setattr(registry, "_caller_number", lambda s, c: caller["number"])
+
+    def ex(key, args):
+        return run(
+            tools.execute(
+                actor=actor,
+                cfg=cfg,
+                version_id=vid,
+                key=key,
+                args=args,
+                idempotency_key=uuid.uuid4().hex,
+                business_name="Acme",
+            )
+        )
+
+    # Without a caller ID and without a reference, the agent is told to ask for the reference.
+    assert ex("cancel_appointment", {}).result["error"] == "reference_needed"
+    caller["number"] = "+919812345678"
+    slot = ex("check_availability", {}).result["slots"][0]["start"]
+    booked = ex("book_appointment", {"start": slot, "name": "Ravi"})  # no number given: the caller ID is kept
+    assert booked.result["booked"] is True
+    caller["number"] = "+919898989898"  # someone else calling can't cancel it
+    assert ex("cancel_appointment", {}).result["error"] == "not_found"
+    caller["number"] = "+919812345678"
+    done = ex("cancel_appointment", {"reason": "Can't make it"})
+    assert done.status == "succeeded" and done.result["cancelled"] is True
+    assert done.result["reference"] == booked.result["reference"] and "cancelled" in done.result["say"]
+    assert client.get("/v1/appointments", headers=h(t)).json()[0]["status"] == "cancelled"
+    # An enquiry: the lead carries the caller's number and a rating for sales.
+    lead = ex("create_lead", {"name": "Ravi", "interest": "A website for my shop", "timeline": "next month"})
+    assert lead.status == "succeeded" and lead.result["rating"] == "hot" and lead.result["qualification_score"] == 75
+    leads = client.get("/v1/leads", headers=h(t)).json()
+    assert leads[0]["phone"] == "+919812345678"
 
 
 def test_sensitive_actions_wait_for_a_person(client, owner_engine):
