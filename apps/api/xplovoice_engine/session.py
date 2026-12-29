@@ -19,7 +19,7 @@ from typing import Any
 
 from prometheus_client import Counter, Histogram
 
-from .audio import FRAME_MS, from_wav, to_wav
+from .audio import FRAME_MS, from_wav, silence, tidy, to_wav
 from .audio import frames as split_frames
 from .backend import Bootstrap, CallEndedError, NoProviderError
 from .channel import Channel
@@ -48,6 +48,15 @@ MESSAGES = {
 }
 DECLINE_WORDS = frozenset({"no", "nope", "don't", "dont", "not", "nahi", "nahin", "mat"})
 KEYPAD_PAUSE_S = 2.0
+# Pauses the engine puts between synthesized chunks, so the agent speaks in an even, natural rhythm whatever
+# silence each provider adds around its audio.
+SENTENCE_PAUSE_MS = 260
+CLAUSE_PAUSE_MS = 140
+# An utterance with less speech than this that transcribes to nothing is noise (a cough, a knock, echo of the
+# agent's own voice), not a caller who needs to repeat themselves: it is ignored instead of answered with
+# "Sorry, I didn't catch that".
+UNCLEAR_MIN_MS = 600
+CARRY_MAX_GAP_MS = 4000
 
 
 @dataclass
@@ -106,6 +115,10 @@ class CallSession:
         self.turn_no = 0
         self.state = "listening"
         self.respond_task: asyncio.Task | None = None
+        self.unheard_frames = 0
+        self.overlap = False  # the caller's current utterance began while the agent was responding
+        self.pending: Utterance | None = None  # the utterance being answered, until it is transcribed
+        self.carry: Utterance | None = None  # an utterance cut short by the caller carrying on talking
         self.ended = asyncio.Event()
         self.end_reason = "caller_hangup"
         self.end_status = "completed"
@@ -219,11 +232,23 @@ class CallSession:
             started, utt = self.turns.feed(frame)
             if started:
                 self.silent_ms, self.prompted = 0, False
+                self.overlap = self.responding
             if self.responding and self.interruptible and self.turns.speech_ms >= self.barge_in_ms:
                 await self._barge_in()
+                self.overlap = False
             if utt is not None:
-                if self.responding:
-                    continue  # a short backchannel ("uh-huh") under the barge-in threshold: keep talking
+                overlapped, self.overlap = self.overlap, False
+                if self.responding or overlapped:
+                    # A short backchannel ("uh-huh") or echo of the agent's own voice, under the barge-in
+                    # threshold. It began while the agent was talking, so it is dropped even if it ends after.
+                    continue
+                first, self.carry = self.carry, None
+                if first is not None and utt.start_ms - first.end_ms <= CARRY_MAX_GAP_MS:
+                    # The caller paused mid-sentence and went on before the agent spoke: answer all of it.
+                    gap = silence(min(400, max(0, utt.start_ms - first.end_ms)))
+                    utt = Utterance(
+                        first.pcm + gap + utt.pcm, first.start_ms, utt.end_ms, first.voiced_ms + utt.voiced_ms
+                    )
                 lag_ms = self.turns.clock_ms - utt.end_ms
                 speech_end = self.clock() - lag_ms / 1000 / self.speed
                 self._start(self._respond(utt, speech_end=speech_end, endpoint_ms=lag_ms))
@@ -242,6 +267,10 @@ class CallSession:
         task = self.respond_task
         if task is None:
             return
+        queued = getattr(self.channel, "queued_ms", None)
+        self.unheard_frames = queued() // FRAME_MS if queued else 0  # buffered, so never heard
+        if self.pending is not None and self.state == "thinking":
+            self.carry, self.pending = self.pending, None  # not transcribed yet: keep it for the next turn
         task.cancel()
         await self.channel.clear_output()  # silence the agent first; bookkeeping can follow
         with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -269,7 +298,8 @@ class CallSession:
         m = TurnMetrics(turn=self.turn_no, kind=kind, endpoint_ms=endpoint_ms)
         t0 = speech_end if speech_end is not None else self.clock()
         spoken: list[str] = []
-        progress = {"clause": "", "played": 0, "total": 0}
+        self.unheard_frames = 0
+        progress: dict[str, Any] = {"clause": "", "played": 0, "total": 0}
         self._set_state("thinking")
         try:
             if utt is not None or typed is not None:
@@ -280,7 +310,13 @@ class CallSession:
                         {"role": "user", "content": f"(The caller pressed keys on the keypad: {typed})"}
                     )
                 else:
+                    self.pending = utt
                     text = await self._transcribe(utt, m)  # type: ignore[arg-type]
+                    self.pending = None
+                    if not text and utt is not None and utt.voiced_ms < UNCLEAR_MIN_MS:
+                        EVENTS.labels("noise_ignored").inc()
+                        self._event("noise_ignored", {"turn": self.turn_no, "voiced_ms": utt.voiced_ms})
+                        return
                 if text and self._opted_out(text):
                     return
                 if text and self.consent_pending:
@@ -311,7 +347,8 @@ class CallSession:
         finally:
             if progress["clause"] and progress["total"]:
                 words = progress["clause"].split()
-                k = int(len(words) * progress["played"] / progress["total"])
+                heard = max(0, progress["played"] - self.unheard_frames)
+                k = int(len(words) * heard / progress["total"])
                 if words[:k]:
                     spoken.append(" ".join(words[:k]))
             said = " ".join(spoken).strip()
@@ -488,17 +525,26 @@ class CallSession:
                     if m.tts_first_audio_ms is None:
                         m.tts_first_audio_ms = self._wall_ms(t)
                         m.providers["tts"] = f"{r.provider} / {r.model}"
-                    await queue.put((clause, from_wav(r.audio or b"")))
+                    await queue.put((clause, tidy(from_wav(r.audio or b""))))
             finally:
                 await queue.put(None)
 
         producer = asyncio.create_task(produce())
+        ended_at = self.clock()
         try:
             while True:
                 item = await queue.get()
                 if item is None:
                     break
                 clause, pcm = item
+                if not pcm:
+                    continue
+                if spoken:  # an even pause between chunks, sized by how the last one ended
+                    pause = SENTENCE_PAUSE_MS if spoken[-1].rstrip()[-1:] in ".!?।" else CLAUSE_PAUSE_MS
+                    waited = (self.clock() - ended_at) * 1000 * self.speed  # time already spent waiting for it
+                    if pause - waited >= FRAME_MS:
+                        for f in split_frames(silence(int(pause - waited))):
+                            await self.channel.write_frame(f)
                 if self.state != "speaking":
                     self._set_state("speaking")
                 await self.channel.send({"type": "transcript", "speaker": "agent", "text": clause, "partial": True})
@@ -511,6 +557,7 @@ class CallSession:
                     progress["played"] += 1
                 spoken.append(clause)
                 progress.update(clause="", played=0, total=0)
+                ended_at = self.clock()
             await producer  # surfaces provider errors
         finally:
             if not producer.done():
