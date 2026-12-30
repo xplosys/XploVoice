@@ -160,6 +160,7 @@ def bootstrap(call_id: UUID, data: BootstrapIn, w: Worker = Depends(worker_auth)
             max_seconds_cap=settings.max_call_seconds,
             healthcare=healthcare,
             privacy_notice=policy_in_force(s).privacy_notice if healthcare else "",
+            now=now,
         )
         config["telephony"] = telephony_config(call, cfg)
         # Healthcare mode: recording only with the caller's consent, and only if the organisation's policy allows it
