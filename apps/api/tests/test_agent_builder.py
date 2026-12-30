@@ -15,7 +15,13 @@ from xplovoice_api.core.db import session_scope
 from xplovoice_api.modules.m03_ai.adapters import mock
 from xplovoice_api.modules.m05_agents.models import Agent
 from xplovoice_api.modules.m05_agents.router import production_version
-from xplovoice_api.modules.m05_agents.runtime import HEALTHCARE_GUARDRAIL, engine_config, is_open, system_prompt
+from xplovoice_api.modules.m05_agents.runtime import (
+    HEALTHCARE_GUARDRAIL,
+    date_context,
+    engine_config,
+    is_open,
+    system_prompt,
+)
 from xplovoice_api.modules.m05_agents.schemas import AgentConfig, BusinessHours
 from xplovoice_api.modules.m05_agents.templates import TEMPLATES
 
@@ -432,6 +438,36 @@ def test_prompt_composition_and_healthcare_guardrail():
     eng = engine_config(cfg, "Asha", open_now=True, max_seconds_cap=120)
     assert eng["max_call_seconds"] == 120  # platform cap wins
     assert eng["escalation"]["action"] == "take_message"  # transfer is off, so "transfer" falls back safely
+
+
+def test_date_context_gives_correct_weekdays_in_kolkata():
+    # Wed 30 Dec 2026, 10:00 in India: tomorrow is Thursday 31 Dec and the day after is Friday 1 Jan 2027.
+    # A tester reported the agent calling Thursday 31 Dec 2026 a Saturday.
+    now = datetime(2026, 12, 30, 4, 30, tzinfo=UTC)
+    ctx = date_context("Asia/Kolkata", now)
+    assert "Right now it is Wednesday 30 December 2026, 10:00 (Asia/Kolkata time)" in ctx
+    assert "today: Wednesday 30 December 2026 (2026-12-30)" in ctx
+    assert "tomorrow: Thursday 31 December 2026 (2026-12-31)" in ctx
+    assert "day after tomorrow: Friday 1 January 2027 (2027-01-01)" in ctx
+    assert "Saturday 31 December" not in ctx
+    assert "in 14 days: Wednesday 13 January 2027 (2027-01-13)" in ctx
+
+
+def test_date_context_uses_local_day_not_utc():
+    # 29 Dec 2026 23:00 UTC is already Wed 30 Dec 04:30 in India, so "today" must be the 30th, not the 29th.
+    # And on Tue 29 Dec in India (the night of the test), "day after tomorrow" is Thursday 31 Dec.
+    late = date_context("Asia/Kolkata", datetime(2026, 12, 29, 23, 0, tzinfo=UTC))
+    assert "today: Wednesday 30 December 2026" in late
+    tue = date_context("Asia/Kolkata", datetime(2026, 12, 29, 10, 0, tzinfo=UTC))
+    assert "day after tomorrow: Thursday 31 December 2026 (2026-12-31)" in tue
+
+
+def test_system_prompt_includes_today_in_agent_time_zone():
+    now = datetime(2026, 12, 30, 4, 30, tzinfo=UTC)
+    p = system_prompt(AgentConfig(), "Asha", now=now)
+    assert "tomorrow: Thursday 31 December 2026 (2026-12-31)" in p
+    eng = engine_config(AgentConfig(), "Asha", open_now=True, max_seconds_cap=120, now=now)
+    assert "Thursday 31 December 2026" in eng["instructions"]
 
 
 def test_after_hours_test_call_plays_closed_message(client, owner_engine, redis_client):  # noqa: F811
