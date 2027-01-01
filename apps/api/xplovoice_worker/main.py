@@ -14,6 +14,7 @@ import redis.asyncio as aioredis
 from prometheus_client import Gauge, start_http_server
 
 from xplovoice_engine.backend import CallEndedError, HttpBackend
+from xplovoice_engine.listening import build_cleaner, build_vad
 from xplovoice_engine.session import CallSession
 
 from .queue import CallQueue, Job
@@ -109,7 +110,11 @@ class Worker:
             if wait and not await wait(self.caller_wait):
                 await backend.set_state("abandoned", "not_joined")
                 return
-            reason = await CallSession(backend, channel, boot, worker_id=self.id).run()  # type: ignore[arg-type]
+            hearing: dict = {}
+            if not getattr(channel, "synthetic", False):  # tones, not a voice: the speech detector ignores them
+                hearing = {"vad": build_vad(boot.config), "cleaner": build_cleaner(boot.config)}
+            session = CallSession(backend, channel, boot, worker_id=self.id, **hearing)  # type: ignore[arg-type]
+            reason = await session.run()
             log.info("call %s ended: %s%s", job.call_id, reason, " (recovered)" if job.recovered else "")
         except CallEndedError:
             log.info("call %s already ended", job.call_id)

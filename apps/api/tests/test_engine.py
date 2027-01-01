@@ -106,8 +106,44 @@ def test_clause_splitter_starts_speech_on_first_clause():
     got = []
     for d in ["Sure", ".", " Your appointment", " is on Friday", ".", " Anything", " else?"]:
         got += sp.feed(d)
-    assert got == ["Sure.", "Your appointment is on Friday."]
-    assert sp.flush() == ["Anything else?"]
+    assert got == ["Sure."]  # the first clause goes at once, to start speaking quickly
+    assert sp.flush() == ["Your appointment is on Friday. Anything else?"]
+
+
+def test_clause_splitter_groups_later_sentences_for_an_even_rhythm():
+    sp = ClauseSplitter()
+    text = (
+        "Sure. Your appointment is on Friday at ten in the morning with Doctor Rao. Please arrive a little early. "
+        "Bring your old reports. Is there anything else I can help with today?"
+    )
+    got = [c for w in text.split(" ") for c in sp.feed(w + " ")] + sp.flush()
+    assert got[0] == "Sure."
+    assert all(len(c) >= 40 for c in got[1:])  # no tiny chunks after the first
+    assert " ".join(got) == text
+
+
+def test_turn_detector_needs_sustained_speech_and_scattered_noise_does_not_barge_in():
+    from xplovoice_engine.audio import frames
+
+    td = TurnDetector(EnergyVad(), endpoint_silence_ms=500)
+    blips = (tone(40) + silence(200)) * 10  # door knocks, clicks: never 60 ms of speech in a row
+    assert not any(td.feed(f)[0] for f in frames(silence(300) + blips))
+    td = TurnDetector(EnergyVad(), endpoint_silence_ms=2000)
+    peak = 0
+    for f in frames(silence(300) + (tone(100) + silence(300)) * 8):  # bursts of echo, far apart
+        td.feed(f)
+        peak = max(peak, td.speech_ms)
+    assert peak < 250  # under the barge-in threshold, however many bursts there are
+
+
+def test_steady_background_noise_is_learned_as_the_floor():
+    from xplovoice_engine.audio import frames
+
+    vad = EnergyVad()
+    hum = tone(5000, freq=120, amp=1500)  # a loud fan or boosted mic hiss that never pauses
+    voiced = [vad.is_speech(f) for f in frames(hum)]
+    assert not any(voiced[-50:])  # after a few seconds it is background, not speech
+    assert vad.is_speech(frames(tone(200, amp=9000))[3])  # someone actually talking is still heard
 
 
 def test_full_conversation_turn():
@@ -216,7 +252,7 @@ def test_resumed_call_keeps_history_and_apologises():
     b = boot()
     b.resumed, b.next_seq = True, 5
     b.history = [{"speaker": "agent", "text": "Hello there."}, {"speaker": "caller", "text": "I need a cleaning."}]
-    run(be, [silence(1500), tone(800), silence(4000)], b=b)
+    run(be, [silence(2500), tone(800), silence(4000)], b=b)
     assert be.segments[0] == {**be.segments[0], "speaker": "agent", "text": MESSAGES["resumed"], "seq": 5}
     assert {"role": "user", "content": "I need a cleaning."} in be.llm_messages[0]
 
@@ -342,3 +378,31 @@ def test_a_failed_turn_apologises_and_the_call_goes_on():
     texts = [a["text"] for a in agent_lines(be)]
     assert texts[1] == MESSAGES["hiccup"] and texts[-1] == be.reply
     assert any(e["type"] == "turn_failed" for e in be.events)
+
+
+def test_short_noise_that_transcribes_to_nothing_is_ignored_not_answered():
+    be = FakeBackend(heard=["", "I need a cleaning."])
+    run(
+        be, [silence(1500), tone(200), silence(2000), tone(900), silence(4000)], b=boot(messages={"unclear": "Pardon?"})
+    )
+    texts = [a["text"] for a in agent_lines(be)]
+    assert "Pardon?" not in texts and len(texts) == 2  # the greeting, then the real answer
+    assert any(e["type"] == "noise_ignored" for e in be.events)
+
+
+class SlowSttBackend(FakeBackend):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.wav_ms: list[int] = []
+
+    async def stt(self, wav, language, request_id):
+        await asyncio.sleep(1.0 / SPEED)  # one second of audio time
+        self.wav_ms.append(len(from_wav(wav)) * 1000 // 32000)
+        return await super().stt(wav, language, request_id)
+
+
+def test_caller_pausing_mid_sentence_is_answered_once_for_the_whole_sentence():
+    be = SlowSttBackend(heard=["I need a cleaning on Friday."])
+    run(be, [silence(1500), tone(800), silence(550), tone(800), silence(5000)])
+    assert be.stt_calls == 1 and be.wav_ms[0] >= 1600  # both halves went to speech-to-text together
+    assert [s["speaker"] for s in be.segments] == ["agent", "caller", "agent"]

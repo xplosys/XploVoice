@@ -27,13 +27,23 @@ def to_wav(pcm: bytes, rate: int = RATE) -> bytes:
     return buf.getvalue()
 
 
+def _lowpass(a: np.ndarray, cutoff: float, taps: int = 63) -> np.ndarray:
+    """Windowed-sinc low-pass; `cutoff` is a fraction of the sample rate (0..0.5)."""
+    n = np.arange(taps) - (taps - 1) / 2
+    h = np.sinc(2 * cutoff * n) * np.blackman(taps)
+    h /= h.sum()
+    return np.convolve(a, h, mode="same")
+
+
 def resample(pcm: bytes, src_rate: int, dst_rate: int = RATE) -> bytes:
     if src_rate == dst_rate or not pcm:
         return pcm
     a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    if dst_rate < src_rate:  # filter first, or high frequencies fold back as a harsh, metallic edge
+        a = _lowpass(a, 0.45 * dst_rate / src_rate)
     n = int(round(a.size * dst_rate / src_rate))
     x = np.linspace(0, a.size - 1, num=n)
-    return np.interp(x, np.arange(a.size), a).astype(np.int16).tobytes()
+    return np.clip(np.interp(x, np.arange(a.size), a), -32768, 32767).astype(np.int16).tobytes()
 
 
 def from_wav(data: bytes) -> bytes:
@@ -47,6 +57,26 @@ def from_wav(data: bytes) -> bytes:
         a = np.frombuffer(raw, dtype=np.int16).reshape(-1, channels).mean(axis=1).astype(np.int16)
         raw = a.tobytes()
     return resample(raw, rate)
+
+
+def tidy(pcm: bytes, threshold: int = 300, margin_ms: int = 30, fade_ms: int = 8) -> bytes:
+    """Prepares one synthesized clause for gap-free playback: trims the provider's own leading and trailing
+    silence (it varies by provider and clause, which made the rhythm uneven) and fades the edges so clauses
+    join without clicks. The engine then adds its own, consistent pause between clauses."""
+    a = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    if not a.size:
+        return pcm
+    loud = np.flatnonzero(np.abs(a) > threshold)
+    if not loud.size:
+        return b""
+    margin = RATE * margin_ms // 1000
+    a = a[max(0, loud[0] - margin) : loud[-1] + margin + 1].copy()
+    f = min(RATE * fade_ms // 1000, a.size // 2)
+    if f:
+        ramp = np.linspace(0.0, 1.0, f, dtype=np.float32)
+        a[:f] *= ramp
+        a[-f:] *= ramp[::-1]
+    return a.astype(np.int16).tobytes()
 
 
 def frames(pcm: bytes) -> list[bytes]:

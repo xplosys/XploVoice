@@ -32,6 +32,8 @@ class ScriptedChannel:
     """Test and benchmark channel. Caller audio is a script of PCM chunks fed at `speed` times real time;
     agent audio is consumed at the same pace. `heard` keeps everything the caller would have heard."""
 
+    synthetic = True  # test tones, not a voice: real calls' speech detector and noise suppressor are skipped
+
     def __init__(self, script: list[bytes], speed: float = 1.0, tail_ms: int = 3000) -> None:
         self.script = script
         self.speed = speed
