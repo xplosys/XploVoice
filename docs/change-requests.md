@@ -22,7 +22,7 @@ approved the build to proceed on the proposal; the formal baseline document stil
 | CR-001 | Core LLD for M01–M18 | M01–M18 | Blocker | Accepted (provisional IDs); M01, M02, M17, M18 slices implemented |
 | CR-002 | Common engine + channel adapter contract, incl. browser WebRTC | M09, M10 | High | Implemented: one LiveKit channel for browser and SIP callers (ADR-0006, ADR-0009) |
 | CR-003 | 15-state call lifecycle, idempotent order-tolerant events | M04, M08 | High | Implemented (ADR-0009): 15 states, transitions history, carrier events stored once and verified |
-| CR-004 | Latency instrumentation and benchmark workload | M10, M18 | High | Partial: per-stage timing on every call, first benchmark with mock providers; real-vendor run, Silero VAD and streaming STT pending |
+| CR-004 | Latency instrumentation and benchmark workload | M10, M18 | High | Partial: per-stage timing on every call, first benchmark with mock providers; Silero VAD and noise suppression done; real-vendor run and streaming STT pending |
 | CR-005 | Carrier adapters, capability registry, trunks, DIDs, destination policies | M04 | High | Implemented for customer SIP trunks (LiveKit SIP) and the development carrier; managed numbers awaiting a carrier contract |
 | CR-006 | Agent version schema; 5-state lifecycle | M05 | High | Implemented (ADR-0007): MP §9 states; HLD v1.0 "configured" = readiness checks pass, "active" = published and not paused; rollback activates a previously published version; calls record agent version and provider/model versions |
 | CR-007 | Tool gateway and RAG authorization | M09, M12 | High | Open |

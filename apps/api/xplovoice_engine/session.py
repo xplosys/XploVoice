@@ -24,6 +24,7 @@ from .audio import frames as split_frames
 from .backend import Bootstrap, CallEndedError, NoProviderError
 from .channel import Channel
 from .clauses import ClauseSplitter
+from .listening import Cleaner
 from .turns import EnergyVad, TurnDetector, Utterance, Vad
 
 log = logging.getLogger("xplovoice.engine")
@@ -87,6 +88,7 @@ class CallSession:
         *,
         worker_id: str,
         vad: Vad | None = None,
+        cleaner: Cleaner | None = None,
         clock: Any = time.monotonic,
     ) -> None:
         self.backend = backend
@@ -97,6 +99,7 @@ class CallSession:
         self.clock = clock
         self.lang: str | None = self.cfg.get("language")
         self.voice: str | None = self.cfg.get("voice")
+        self.cleaner = cleaner  # noise suppression before the speech detector and speech-to-text
         self.turns = TurnDetector(vad or EnergyVad(), int(self.cfg.get("endpoint_silence_ms", 600)))
         self.barge_in_ms = int(self.cfg.get("barge_in_min_ms", 250))
         self.interruptible = bool(self.cfg.get("interruptible", True))
@@ -226,6 +229,8 @@ class CallSession:
         async for frame in self.channel.frames():
             if self.ended.is_set():
                 return
+            if self.cleaner is not None:  # every frame, so it keeps learning the room's noise
+                frame = self.cleaner.process(frame)
             if self.closing or (self.state == "speaking" and not self.interruptible):
                 self.turns.reset()
                 continue

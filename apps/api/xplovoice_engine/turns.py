@@ -2,8 +2,8 @@
 """Voice activity detection and end-of-turn detection, measured in audio time (frame counts) so behaviour is the
 same at any playback speed and fully deterministic in tests.
 
-The default detector is energy-based with an adaptive noise floor. The design names Silero VAD; it plugs in
-behind the same `Vad` interface once its runtime is packaged for the worker image (ADR-0006)."""
+Real calls use Silero VAD behind the `Vad` interface (see `listening.py`, ADR-0006). The energy detector here
+is for synthetic test audio and is the fallback when the model cannot load."""
 
 from collections import deque
 from dataclasses import dataclass
