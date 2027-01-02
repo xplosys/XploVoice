@@ -5,13 +5,17 @@ import base64
 import hashlib
 import hmac
 import secrets
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from uuid import UUID
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from cryptography.fernet import Fernet, MultiFernet
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from .config import get_settings
 
@@ -63,6 +67,69 @@ def decrypt_secret(value: str) -> str:
     return _fernet().decrypt(value.encode()).decode()
 
 
+@dataclass(frozen=True)
+class SigningKey:
+    kid: str
+    private: Ed25519PrivateKey
+    public: Ed25519PublicKey
+
+
+def _b64url(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def split_pems(blob: str) -> list[str]:
+    marker = "-----BEGIN "
+    return [marker + part.strip() for part in blob.split(marker) if part.strip()]
+
+
+def load_signing_keys(blob: str) -> list[SigningKey]:
+    """Ed25519 private keys in PEM, newest first. The key id is a hash of the public key, so it is stable and
+    reveals nothing."""
+    keys = []
+    for pem in split_pems(blob):
+        key = serialization.load_pem_private_key(pem.encode(), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("XV_JWT_KEYS must hold Ed25519 private keys")
+        raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        keys.append(SigningKey(hashlib.sha256(raw).hexdigest()[:16], key, key.public_key()))
+    return keys
+
+
+@lru_cache(maxsize=4)
+def _keys_for(blob: str) -> tuple[SigningKey, ...]:
+    return tuple(load_signing_keys(blob))
+
+
+def signing_keys() -> tuple[SigningKey, ...]:
+    return _keys_for(get_settings().jwt_keys)
+
+
+def new_signing_key_pem() -> str:
+    return (
+        Ed25519PrivateKey.generate()
+        .private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        .decode()
+    )
+
+
+def jwks() -> dict:
+    """Public verification keys (RFC 8037 OKP). Empty in development when tokens are signed with HS256."""
+    return {
+        "keys": [
+            {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "use": "sig",
+                "alg": "EdDSA",
+                "kid": k.kid,
+                "x": _b64url(k.public.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)),
+            }
+            for k in signing_keys()
+        ]
+    }
+
+
 def issue_access_token(
     *, user_id: UUID, tenant_id: UUID, membership_id: UUID, session_id: UUID, mfa: bool
 ) -> tuple[str, datetime]:
@@ -80,18 +147,26 @@ def issue_access_token(
         "exp": int(exp.timestamp()),
         "typ": "access",
     }
+    keys = signing_keys()
+    if keys:
+        return jwt.encode(payload, keys[0].private, algorithm="EdDSA", headers={"kid": keys[0].kid}), exp
     return jwt.encode(payload, s.jwt_secret, algorithm="HS256"), exp
 
 
 def decode_access_token(token: str) -> dict:
+    """With signing keys configured only EdDSA with a known key id is accepted, so neither an HS256 token made
+    with the public key as its secret (algorithm confusion) nor an unsigned token gets through."""
     s = get_settings()
-    claims = jwt.decode(
-        token,
-        s.jwt_secret,
-        algorithms=["HS256"],
-        issuer=s.jwt_issuer,
-        options={"require": ["exp", "iat", "sub", "tid", "sid"]},
-    )
+    keys = signing_keys()
+    opts = {"require": ["exp", "iat", "sub", "tid", "sid"]}
+    if keys:
+        kid = jwt.get_unverified_header(token).get("kid")
+        key = next((k for k in keys if k.kid == kid), None)
+        if key is None:
+            raise jwt.InvalidTokenError("unknown signing key")
+        claims = jwt.decode(token, key.public, algorithms=["EdDSA"], issuer=s.jwt_issuer, options=opts)
+    else:
+        claims = jwt.decode(token, s.jwt_secret, algorithms=["HS256"], issuer=s.jwt_issuer, options=opts)
     if claims.get("typ") != "access":
         raise jwt.InvalidTokenError("wrong token type")
     return claims

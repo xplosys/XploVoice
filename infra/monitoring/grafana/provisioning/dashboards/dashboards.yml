@@ -1,0 +1,8 @@
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+apiVersion: 1
+providers:
+  - name: XploVoice
+    folder: XploVoice
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

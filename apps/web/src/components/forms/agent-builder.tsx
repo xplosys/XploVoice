@@ -77,7 +77,7 @@ export function AgentBuilder({ agent, models, canEdit, knowledge = [], calendars
   function save() {
     setMsg({});
     start(async () => {
-      const r = await saveAgentAction(agent.id, { name, description, note, config: c });
+      const r = await saveAgentAction(agent.id, { name, description, note, config: c, base_version: agent.version });
       setMsg(r);
       if (r.agent) { setNote(""); router.refresh(); }
     });

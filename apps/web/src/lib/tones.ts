@@ -3,6 +3,12 @@
 type Tone = "slate" | "green" | "amber" | "red" | "brand";
 
 export const LEAD_TONE: Record<string, Tone> = { new: "brand", contacted: "amber", qualified: "green", won: "green", lost: "red" };
+/** Lead rating for sales follow-up, from the qualification score (the voice agent uses the same bands). */
+export function leadRating(score: number | null | undefined): "hot" | "warm" | "cold" | null {
+  if (score == null) return null;
+  return score >= 75 ? "hot" : score >= 50 ? "warm" : "cold";
+}
+export const RATING_TONE: Record<string, Tone> = { hot: "red", warm: "amber", cold: "slate" };
 export const TICKET_TONE: Record<string, Tone> = { open: "brand", pending: "amber", resolved: "green", closed: "slate" };
 export const PRIORITY_TONE: Record<string, Tone> = { low: "slate", normal: "slate", high: "amber", urgent: "red" };
 export const EXEC_TONE: Record<string, Tone> = {

@@ -145,8 +145,11 @@ def get_ctx(request: Request, creds: HTTPAuthorizationCredentials | None = Depen
         session.close()
 
 
+# Every route takes the context with scope="function" (Phase 9 load-test finding): the transaction commits when
+# the endpoint returns, before the response is sent. With the default scope it committed after the response, so
+# a client that acted on a success at once (the next chat message, say) could miss its own write.
 def require(perm: Perm) -> Callable[[Ctx], Ctx]:
-    def dep(ctx: Ctx = Depends(get_ctx)) -> Ctx:
+    def dep(ctx: Ctx = Depends(get_ctx, scope="function")) -> Ctx:
         ctx.require(perm)
         return ctx
 

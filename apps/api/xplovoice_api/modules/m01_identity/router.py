@@ -51,13 +51,13 @@ def refresh(data: RefreshIn, request: Request, session: Session = Depends(get_pu
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-def logout(ctx: Ctx = Depends(get_ctx)) -> None:
+def logout(ctx: Ctx = Depends(get_ctx, scope="function")) -> None:
     service.revoke_family(ctx.session, ctx.session_id)
     ctx.audit("auth.logout")
 
 
 @router.post("/switch-tenant", response_model=TokenOut)
-def switch_tenant(data: SwitchTenantIn, ctx: Ctx = Depends(get_ctx)) -> TokenOut:
+def switch_tenant(data: SwitchTenantIn, ctx: Ctx = Depends(get_ctx, scope="function")) -> TokenOut:
     from ...core.db import set_context
 
     ctx.audit("auth.switch_tenant", resource_type="tenant", resource_id=str(data.tenant_id))
@@ -75,7 +75,7 @@ def switch_tenant(data: SwitchTenantIn, ctx: Ctx = Depends(get_ctx)) -> TokenOut
 
 
 @router.get("/me", response_model=MeOut)
-def me(ctx: Ctx = Depends(get_ctx)) -> MeOut:
+def me(ctx: Ctx = Depends(get_ctx, scope="function")) -> MeOut:
     return MeOut(
         user_id=ctx.user.id,
         email=ctx.user.email,
@@ -91,7 +91,7 @@ def me(ctx: Ctx = Depends(get_ctx)) -> MeOut:
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollOut)
-def mfa_enroll(ctx: Ctx = Depends(get_ctx)) -> MfaEnrollOut:
+def mfa_enroll(ctx: Ctx = Depends(get_ctx, scope="function")) -> MfaEnrollOut:
     if ctx.user.mfa_enabled:
         raise conflict("mfa_already_enabled", "MFA is already enabled")
     secret = pyotp.random_base32()
@@ -102,7 +102,7 @@ def mfa_enroll(ctx: Ctx = Depends(get_ctx)) -> MfaEnrollOut:
 
 
 @router.post("/mfa/verify", status_code=status.HTTP_204_NO_CONTENT)
-def mfa_verify(data: MfaCodeIn, ctx: Ctx = Depends(get_ctx)) -> None:
+def mfa_verify(data: MfaCodeIn, ctx: Ctx = Depends(get_ctx, scope="function")) -> None:
     if not ctx.user.mfa_secret_enc:
         raise bad_request("mfa_not_started", "Start MFA enrollment first")
     if not pyotp.TOTP(decrypt_secret(ctx.user.mfa_secret_enc)).verify(data.code, valid_window=1):
@@ -114,7 +114,7 @@ def mfa_verify(data: MfaCodeIn, ctx: Ctx = Depends(get_ctx)) -> None:
 
 
 @router.post("/mfa/disable", status_code=status.HTTP_204_NO_CONTENT)
-def mfa_disable(data: MfaDisableIn, ctx: Ctx = Depends(get_ctx)) -> None:
+def mfa_disable(data: MfaDisableIn, ctx: Ctx = Depends(get_ctx, scope="function")) -> None:
     if (
         not ctx.user.mfa_enabled
         or not verify_password(data.password, ctx.user.password_hash)
@@ -127,7 +127,7 @@ def mfa_disable(data: MfaDisableIn, ctx: Ctx = Depends(get_ctx)) -> None:
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
-def change_password(data: ChangePasswordIn, ctx: Ctx = Depends(get_ctx)) -> None:
+def change_password(data: ChangePasswordIn, ctx: Ctx = Depends(get_ctx, scope="function")) -> None:
     if not verify_password(data.current_password, ctx.user.password_hash):
         raise unauthorized("reauth_failed", "Current password is incorrect")
     ctx.user.password_hash = hash_password(data.new_password)

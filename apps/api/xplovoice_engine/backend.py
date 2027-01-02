@@ -139,6 +139,9 @@ class HttpBackend:
                     info.setdefault("tools", []).append(ev["tool"])
                     if callable(info.get("on_tool")):
                         info["on_tool"](ev["tool"])
+                elif "notice" in ev:  # e.g. the agent's tools are unavailable on this turn
+                    if callable(info.get("on_notice")):
+                        info["on_notice"](ev["notice"])
                 elif "error" in ev:
                     raise NoProviderError(ev["error"])
                 elif ev.get("done"):

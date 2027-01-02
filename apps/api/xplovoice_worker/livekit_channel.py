@@ -11,13 +11,18 @@ from livekit import rtc
 
 from xplovoice_engine.audio import FRAME_MS, FRAME_SAMPLES, RATE
 
+# Agent audio buffered ahead of the caller. At 100 ms, any hiccup on the worker's event loop (an HTTP call, a
+# resample, garbage collection) longer than that ran the buffer dry and the caller heard the voice break up.
+# Barge-in still cuts off at once: clear_output() drops whatever is queued.
+QUEUE_MS = 600
+
 
 class LiveKitChannel:
     speed = 1.0
 
     def __init__(self, room: rtc.Room) -> None:
         self.room = room
-        self.source = rtc.AudioSource(RATE, 1, queue_size_ms=100)  # small queue: barge-in cuts audio quickly
+        self.source = rtc.AudioSource(RATE, 1, queue_size_ms=QUEUE_MS)
         self.caller_track: asyncio.Future[rtc.Track] = asyncio.get_running_loop().create_future()
         self.left = asyncio.Event()
         self.dtmf: asyncio.Queue[str] = asyncio.Queue(maxsize=64)  # keypad tones from a phone caller
@@ -81,6 +86,10 @@ class LiveKitChannel:
 
     async def write_frame(self, frame: bytes) -> None:
         await self.source.capture_frame(rtc.AudioFrame(frame, RATE, 1, FRAME_SAMPLES))
+
+    def queued_ms(self) -> int:
+        """Agent audio sent but not yet heard."""
+        return int(self.source.queued_duration * 1000)
 
     async def clear_output(self) -> None:
         self.source.clear_queue()

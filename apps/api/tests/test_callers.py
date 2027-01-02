@@ -117,4 +117,17 @@ def test_names_are_cleaned_and_withheld_numbers_are_not_looked_up():
 def test_callers_table_forces_rls(owner_engine):
     with owner_engine.connect() as c:
         assert c.execute(text("select relforcerowsecurity from pg_class where relname = 'callers'")).scalar() is True
-        assert c.execute(text("select has_table_privilege('xplovoice_app', 'callers', 'DELETE')")).scalar() is False
+        assert c.execute(text("select has_table_privilege('xplovoice_app', 'callers', 'DELETE')")).scalar() is True
+
+
+def test_purging_a_call_clears_the_caller_name(client, owner_engine, redis_client):
+    from xplovoice_api.core.db import session_scope
+
+    t, a, tr, n = setup_org(client, owner_engine)
+    cid = ring(client, t, "+918041234567", caller=CALLER)["call_id"]
+    boot(client, redis_client, cid)
+    say(client, redis_client, cid, "my name is Priya")
+    assert call(client, t, cid)["caller_name"] == "Priya"
+    with session_scope(tenant_id=t["tenant_id"]) as s:
+        assert s.execute(text("select purge_call_content(:c)"), {"c": cid}).scalar() is True
+    assert call(client, t, cid)["caller_name"] is None

@@ -106,8 +106,44 @@ def test_clause_splitter_starts_speech_on_first_clause():
     got = []
     for d in ["Sure", ".", " Your appointment", " is on Friday", ".", " Anything", " else?"]:
         got += sp.feed(d)
-    assert got == ["Sure.", "Your appointment is on Friday."]
-    assert sp.flush() == ["Anything else?"]
+    assert got == ["Sure."]  # the first clause goes at once, to start speaking quickly
+    assert sp.flush() == ["Your appointment is on Friday. Anything else?"]
+
+
+def test_clause_splitter_groups_later_sentences_for_an_even_rhythm():
+    sp = ClauseSplitter()
+    text = (
+        "Sure. Your appointment is on Friday at ten in the morning with Doctor Rao. Please arrive a little early. "
+        "Bring your old reports. Is there anything else I can help with today?"
+    )
+    got = [c for w in text.split(" ") for c in sp.feed(w + " ")] + sp.flush()
+    assert got[0] == "Sure."
+    assert all(len(c) >= 40 for c in got[1:])  # no tiny chunks after the first
+    assert " ".join(got) == text
+
+
+def test_turn_detector_needs_sustained_speech_and_scattered_noise_does_not_barge_in():
+    from xplovoice_engine.audio import frames
+
+    td = TurnDetector(EnergyVad(), endpoint_silence_ms=500)
+    blips = (tone(40) + silence(200)) * 10  # door knocks, clicks: never 60 ms of speech in a row
+    assert not any(td.feed(f)[0] for f in frames(silence(300) + blips))
+    td = TurnDetector(EnergyVad(), endpoint_silence_ms=2000)
+    peak = 0
+    for f in frames(silence(300) + (tone(100) + silence(300)) * 8):  # bursts of echo, far apart
+        td.feed(f)
+        peak = max(peak, td.speech_ms)
+    assert peak < 250  # under the barge-in threshold, however many bursts there are
+
+
+def test_steady_background_noise_is_learned_as_the_floor():
+    from xplovoice_engine.audio import frames
+
+    vad = EnergyVad()
+    hum = tone(5000, freq=120, amp=1500)  # a loud fan or boosted mic hiss that never pauses
+    voiced = [vad.is_speech(f) for f in frames(hum)]
+    assert not any(voiced[-50:])  # after a few seconds it is background, not speech
+    assert vad.is_speech(frames(tone(200, amp=9000))[3])  # someone actually talking is still heard
 
 
 def test_full_conversation_turn():
@@ -150,6 +186,23 @@ def test_barge_in_cuts_reply_and_keeps_only_spoken_words():
     assert second[-1]["content"] == "caller turn 2"
     # The agent stopped talking soon after the caller started: well under the 8 s the reply would take.
     assert len(ch.heard) / 32000 < 30
+
+
+def test_barge_in_during_a_long_many_clause_reply_does_not_freeze_the_call():
+    """A long reply is synthesized ahead of playback until the clause queue is full. Interrupting it then must still
+    stop the reply at once: the agent answers the caller's next words and notices the hang-up, instead of sitting in
+    silence until the call's time limit (a 46-word answer froze a phone call this way)."""
+    long_reply = " ".join(f"Clause {i} has a few words." for i in range(12))
+    be = FakeBackend(reply=long_reply)
+    reason, ch = run(
+        be, [silence(1500), tone(800), silence(3000), tone(1000), silence(6000)], b=boot(max_call_seconds=3000)
+    )
+    assert reason == "caller_hangup"
+    assert any(e["type"] == "barge_in" for e in be.events)
+    agent = agent_lines(be)
+    assert agent[1]["interrupted"] and len(agent) == 3  # greeting, the cut reply, then the reply to turn 2
+    assert len(be.llm_messages) == 2  # the caller's second turn got its own reply
+    assert be.llm_messages[1][-1]["content"] == "caller turn 2"
 
 
 def test_short_backchannel_does_not_interrupt():
@@ -199,7 +252,7 @@ def test_resumed_call_keeps_history_and_apologises():
     b = boot()
     b.resumed, b.next_seq = True, 5
     b.history = [{"speaker": "agent", "text": "Hello there."}, {"speaker": "caller", "text": "I need a cleaning."}]
-    run(be, [silence(1500), tone(800), silence(4000)], b=b)
+    run(be, [silence(2500), tone(800), silence(4000)], b=b)
     assert be.segments[0] == {**be.segments[0], "speaker": "agent", "text": MESSAGES["resumed"], "seq": 5}
     assert {"role": "user", "content": "I need a cleaning."} in be.llm_messages[0]
 
@@ -269,3 +322,87 @@ def test_agent_fallback_message_replaces_the_default():
         be, [silence(1500), tone(800), silence(5000)], b=boot(messages={"unavailable": "Our line is busy."})
     )
     assert reason == "no_provider" and agent_lines(be)[-1]["text"] == "Our line is busy."
+
+
+def test_backend_passes_tool_events_and_notices_to_the_session():
+    """The worker's SSE reader hands tool progress and notices (such as tools being unavailable) to the session,
+    which forwards them to the browser as data messages."""
+    import httpx
+
+    from xplovoice_engine.backend import HttpBackend
+
+    sse = (
+        'data: {"t": "One moment."}\n\n'
+        'data: {"tool": {"name": "book_appointment", "label": "Booking", "status": "succeeded"}}\n\n'
+        'data: {"notice": {"code": "tools_unavailable", "message": "x"}}\n\n'
+        'data: {"done": true, "provider": "Mock", "model": "mock-chat"}\n\n'
+    )
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=sse))
+
+    async def go():
+        b = HttpBackend("http://api", "k", "c1", "tok", transport=transport)
+        tools, notices = [], []
+        info = {"on_tool": tools.append, "on_notice": notices.append}
+        said = [t async for t in b.llm([], "en-IN", "r1", info)]
+        await b.aclose()
+        return said, tools, notices, info
+
+    said, tools, notices, info = asyncio.run(go())
+    assert said == ["One moment."] and tools[0]["status"] == "succeeded"
+    assert notices == [{"code": "tools_unavailable", "message": "x"}] and info["provider"] == "Mock"
+
+
+def test_empty_model_reply_is_never_silence():
+    """A model that answers with nothing (or only runs a tool) must not leave the caller in silence."""
+    be = FakeBackend(reply="")
+    reason, _ = run(be, [silence(2500), tone(900), silence(4000)])
+    assert reason == "caller_hangup"
+    assert agent_lines(be)[-1]["text"] == MESSAGES["no_reply"]
+    assert any(e["type"] == "empty_reply" for e in be.events)
+
+
+class FlakyBackend(FakeBackend):
+    """The first speech-to-text request fails with an unexpected error (a timeout, a 500)."""
+
+    async def stt(self, wav, language, request_id):
+        if self.stt_calls == 0:
+            self.stt_calls += 1
+            raise RuntimeError("upstream timeout")
+        return await super().stt(wav, language, request_id)
+
+
+def test_a_failed_turn_apologises_and_the_call_goes_on():
+    be = FlakyBackend()
+    reason, _ = run(be, [silence(2500), tone(900), silence(4000), tone(900), silence(4000)])
+    assert reason == "caller_hangup"
+    texts = [a["text"] for a in agent_lines(be)]
+    assert texts[1] == MESSAGES["hiccup"] and texts[-1] == be.reply
+    assert any(e["type"] == "turn_failed" for e in be.events)
+
+
+def test_short_noise_that_transcribes_to_nothing_is_ignored_not_answered():
+    be = FakeBackend(heard=["", "I need a cleaning."])
+    run(
+        be, [silence(1500), tone(200), silence(2000), tone(900), silence(4000)], b=boot(messages={"unclear": "Pardon?"})
+    )
+    texts = [a["text"] for a in agent_lines(be)]
+    assert "Pardon?" not in texts and len(texts) == 2  # the greeting, then the real answer
+    assert any(e["type"] == "noise_ignored" for e in be.events)
+
+
+class SlowSttBackend(FakeBackend):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.wav_ms: list[int] = []
+
+    async def stt(self, wav, language, request_id):
+        await asyncio.sleep(1.0 / SPEED)  # one second of audio time
+        self.wav_ms.append(len(from_wav(wav)) * 1000 // 32000)
+        return await super().stt(wav, language, request_id)
+
+
+def test_caller_pausing_mid_sentence_is_answered_once_for_the_whole_sentence():
+    be = SlowSttBackend(heard=["I need a cleaning on Friday."])
+    run(be, [silence(1500), tone(800), silence(550), tone(800), silence(5000)])
+    assert be.stt_calls == 1 and be.wav_ms[0] >= 1600  # both halves went to speech-to-text together
+    assert [s["speaker"] for s in be.segments] == ["agent", "caller", "agent"]

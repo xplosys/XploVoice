@@ -11,4 +11,6 @@
   JavaScript never sees a token. Middleware refreshes the access token before protected pages render.
 
 **Consequences.** XSS cannot read tokens. The API stays usable by other clients with bearer tokens. HS256 will move to
-asymmetric keys from the secrets manager before production (tracked for Phase 9 hardening).
+asymmetric keys from the secrets manager before production (tracked for Phase 9 hardening). *Update, Phase 9:*
+staging and production sign with Ed25519 keys from Docker secrets, with rotation and a JWKS endpoint (ADR-0012);
+HS256 remains for development only.

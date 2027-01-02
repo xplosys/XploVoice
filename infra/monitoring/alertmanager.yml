@@ -1,0 +1,9 @@
+# XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
+# Where alerts go is awaiting configuration (an on-call email, Slack or PagerDuty receiver). Until then they are
+# visible in Alertmanager and Grafana only.
+route:
+  receiver: default
+  group_by: [alertname]
+  repeat_interval: 4h
+receivers:
+  - name: default
