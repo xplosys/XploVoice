@@ -131,7 +131,7 @@ export type CallRow = { id: string; agent_id: string; agent_name: string; agent_
   direction: string; status: string; end_reason: string | null; language: string | null; created_at: string;
   connected_at: string | null; ended_at: string | null; duration_seconds: string | null; recoveries: number;
   agent_version_id: string; state: string; answered_at: string | null; from_number: string | null;
-  to_number: string | null; campaign_id: string | null;
+  caller_name: string | null; to_number: string | null; campaign_id: string | null;
   providers_used: Partial<Record<"llm" | "stt" | "tts", { provider: string; model: string; model_version: string; account: string }>>;
   phi_restricted?: boolean; content_purged?: boolean };
 export type CallSegment = { seq: number; speaker: "caller" | "agent"; text: string; language: string | null;

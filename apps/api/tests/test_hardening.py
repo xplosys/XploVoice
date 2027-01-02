@@ -406,7 +406,7 @@ def test_encrypted_backup_and_restore_drill(client, admin, backup_settings):
     assert raw.startswith(backup.MAGIC) and b"PGDMP" not in raw and b"backup-owner@example.com" not in raw
     assert oct(r.path.stat().st_mode)[-3:] == "600"
     m = r.manifest
-    assert m["alembic_revision"] == "0016_audit_chain_head"
+    assert m["alembic_revision"] == "0017_callers"
     assert m["tables"]["tenants"] >= 2 and len(m["sha256"]) == 64
     assert "backup-owner" not in json.dumps(m)  # the manifest holds counts, never data
 

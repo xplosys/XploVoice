@@ -29,7 +29,7 @@ from ..m16_analytics.quality import CallQuality, call_quality
 from ..m19_healthcare.mode import phi_mode
 from ..m20_phi.classify import mask_number
 from ..m23_audit import service as phi_log
-from . import dispatch, lifecycle
+from . import callers, dispatch, lifecycle
 from .internal import escalate, record_turn
 from .livekit import room_token
 from .models import Call, CallEvent, TranscriptSegment
@@ -79,6 +79,7 @@ def _call_out(c: Call, a: Agent, v: AgentVersion) -> dict:
         state=c.state,
         answered_at=c.answered_at,
         from_number=c.from_number,
+        caller_name=c.caller_name,
         to_number=c.to_number,
         campaign_id=c.campaign_id,
         content_purged=c.content_purged_at is not None,
@@ -93,6 +94,7 @@ def _phi_view(ctx: Ctx) -> tuple[bool, bool]:
 
 def _restrict(out: dict) -> dict:
     out["from_number"], out["to_number"] = mask_number(out["from_number"]), mask_number(out["to_number"])
+    out["caller_name"] = None
     out["phi_restricted"] = True
     return out
 
@@ -304,7 +306,7 @@ def start_chat(agent_id: UUID, data: ChatStartIn, ctx: Ctx = Depends(require(Per
     ctx.session.add(call)
     ctx.session.flush()
     name = str(version.config.get("agent_name") or agent.name)
-    greeting = cfg.greeting.strip()
+    greeting = (callers.greeting(cfg.greeting, None, cfg.language) or "").strip()
     if greeting:
         ctx.session.add(
             TranscriptSegment(

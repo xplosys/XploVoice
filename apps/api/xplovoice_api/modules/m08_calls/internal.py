@@ -34,7 +34,7 @@ from ..m09_tools import conversation
 from ..m11_workflows.service import Actor, org_holiday
 from ..m14_support.service import escalation_ticket
 from ..m19_healthcare.mode import phi_mode, policy_in_force, recording_policy
-from . import lifecycle
+from . import callers, lifecycle
 from .dispatch import decode_worker_token
 from .livekit import room_token
 from .models import Call, CallEvent, TranscriptSegment
@@ -165,6 +165,10 @@ def bootstrap(call_id: UUID, data: BootstrapIn, w: Worker = Depends(worker_auth)
         config["telephony"] = telephony_config(call, cfg)
         # Healthcare mode: recording only with the caller's consent, and only if the organisation's policy allows it
         config["telephony"]["recording"]["policy"] = recording_policy(s, config["telephony"]["recording"]["policy"])
+        caller_name = callers.recognise(s, call)
+        if note := callers.prompt_note(call):
+            config["instructions"] = f"{config['instructions']}\n\n{note}"
+        config["greeting"] = callers.greeting(config["greeting"], caller_name, cfg.language)
         elapsed = (datetime.now(UTC) - call.connected_at).total_seconds() if call.connected_at else 0.0
         return BootstrapOut(
             call_id=call.id,
@@ -338,6 +342,8 @@ def _turn(s, w: Worker, call: Call, source: str) -> conversation.Turn:  # type: 
         version_id=call.agent_version_id,
         cfg=_agent_cfg(s, call),
         source=source,
+        can_save_name=callers.caller_number(call) is not None,
+        caller_name=call.caller_name if callers.caller_number(call) and callers.clean_name(call.caller_name) else None,
     )
 
 

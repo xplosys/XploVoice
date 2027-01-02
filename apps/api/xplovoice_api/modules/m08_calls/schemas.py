@@ -65,6 +65,7 @@ class CallOut(BaseModel):
     state: str = "initiated"
     answered_at: datetime | None = None
     from_number: str | None = None
+    caller_name: str | None = None
     to_number: str | None = None
     campaign_id: UUID | None = None
     # Phase 8: in a healthcare organisation, PHI is withheld from roles without phi:read

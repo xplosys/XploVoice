@@ -16,7 +16,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 
@@ -24,7 +24,7 @@ from ...core.context import Ctx, require
 from ...core.errors import bad_request, conflict, forbidden, not_found
 from ...core.permissions import Perm, has
 from ..m04_telephony.service import TelephonyError, e164
-from ..m08_calls.models import Call, CallEvent, TranscriptSegment
+from ..m08_calls.models import Call, Caller, CallEvent, TranscriptSegment
 from ..m19_healthcare.mode import profile
 from ..m19_healthcare.models import LegalHold, RetentionPolicy, RetentionRun, RightsRequest
 from ..m23_audit.service import log
@@ -367,6 +367,8 @@ def complete(request_id: UUID, data: CompleteIn, ctx: Ctx = Depends(require(Perm
         except LegalHoldError:
             raise conflict("legal_hold", "A legal hold covers this person's records. Release it first.") from None
         outcome["purged"] = purged
+        # The caller directory (caller recognition) forgets the person's name too.
+        ctx.session.execute(delete(Caller).where(Caller.phone == r.subject_phone))
     elif r.kind == "amendment":
         if len(data.note.strip()) < 5:
             raise bad_request("note_required", "Write the statement to append to the person's records.")

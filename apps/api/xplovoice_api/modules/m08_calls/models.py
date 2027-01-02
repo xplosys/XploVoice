@@ -44,6 +44,7 @@ class Call(Base):
     queue_id: Mapped[UUID | None]
     queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     content_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # Phase 8 retention
+    caller_name: Mapped[str | None] = mapped_column(String)  # recognised from the number, or said on the call
 
 
 class CallEvent(Base):
@@ -72,3 +73,19 @@ class TranscriptSegment(Base):
     end_ms: Mapped[int | None] = mapped_column(Integer)
     interrupted: Mapped[bool] = mapped_column(Boolean, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Caller(Base):
+    """An organisation's caller directory: the name a phone number belongs to (caller recognition)."""
+
+    __tablename__ = "callers"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=func.gen_random_uuid())
+    tenant_id: Mapped[UUID]
+    phone: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    source: Mapped[str] = mapped_column(String, server_default="call")
+    first_call_id: Mapped[UUID | None]
+    last_call_id: Mapped[UUID | None]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
