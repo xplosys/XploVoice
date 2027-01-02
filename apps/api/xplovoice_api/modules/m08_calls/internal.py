@@ -342,8 +342,8 @@ def _turn(s, w: Worker, call: Call, source: str) -> conversation.Turn:  # type: 
         version_id=call.agent_version_id,
         cfg=_agent_cfg(s, call),
         source=source,
-        ask_caller_name=callers.should_ask(call),
-        caller_name=call.caller_name if callers.caller_number(call) else None,
+        can_save_name=callers.caller_number(call) is not None,
+        caller_name=call.caller_name if callers.caller_number(call) and callers.clean_name(call.caller_name) else None,
     )
 
 

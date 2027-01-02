@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
+import phonenumbers
 from sqlalchemy import func, select, text
 from starlette.concurrency import run_in_threadpool
 
@@ -61,6 +62,29 @@ def _route_number(dialled: str) -> tuple[UUID, UUID] | None:
     with session_scope() as s:
         row = s.execute(text("select tenant_id, phone_number_id from route_inbound_number(:n)"), {"n": dialled}).first()
         return (row[0], row[1]) if row else None
+
+
+def _caller_e164(caller: str | None, dialled: str, country: str) -> str | None:
+    """The caller ID in E.164. Carriers often send it without the country code (Plivo: 7970406576 or
+    07970406576, which the webhook turns into "+7970406576"); such a number is read as national in the country of
+    the number that was dialled, else the organisation's country. Left as sent when it can't be parsed."""
+    if not caller:
+        return caller
+    digits = caller.lstrip("+")
+    if not digits.isdigit():
+        return caller  # anonymous, a SIP URI or similar: keep as sent, never guess
+    try:
+        region = phonenumbers.region_code_for_number(phonenumbers.parse(dialled)) or country
+    except phonenumbers.NumberParseException:
+        region = country
+    for candidate in (caller, digits):  # as sent (may be international), then as a national number
+        try:
+            n = phonenumbers.parse(candidate, region if candidate is digits else None)
+        except phonenumbers.NumberParseException:
+            continue
+        if phonenumbers.is_valid_number(n):
+            return phonenumbers.format_number(n, phonenumbers.PhoneNumberFormat.E164)
+    return caller
 
 
 def _capacity(s, tenant_id: UUID) -> bool:  # type: ignore[no-untyped-def]
@@ -131,7 +155,7 @@ def _create(
             room_name=room,
             correlation_id=secrets.token_hex(16),
             language=cfg.language if cfg else None,
-            from_number=caller,
+            from_number=_caller_e164(caller, number.e164, tenant.country_code),
             to_number=number.e164,
             trunk_id=number.trunk_id,
             phone_number_id=number.id,

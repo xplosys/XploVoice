@@ -80,7 +80,7 @@ class Turn:
     version_id: UUID
     cfg: AgentConfig
     source: str  # call | chat
-    ask_caller_name: bool = False  # a phone call from a number nobody has named yet: offer save_caller_name
+    can_save_name: bool = False  # a phone call from a real number: the caller's name can be saved for it
     caller_name: str | None = None
     info: dict[str, Any] = field(default_factory=dict)  # filled in: retrieval, tools, provider
 
@@ -116,12 +116,25 @@ async def respond(
     note = await run_in_threadpool(tools.actions_note, s, turn.call_id)
     if note:
         extra.append(ChatMessage("system", note))
+    if turn.can_save_name and user_text:
+        # Captured on the server from what the caller said, so it works with models that can't use tools too. A
+        # caller who says a different name than the saved one ("my name is Anam") corrects it.
+        last_user = max(i for i, m in enumerate(msgs) if m.role == "user")
+        asked = next((m.content for m in reversed(msgs[:last_user]) if m.role == "assistant"), "")
+        heard = callers.name_said(user_text) or (None if turn.caller_name else callers.name_answer(asked, user_text))
+        if heard and not callers.same_person(heard, turn.caller_name):
+            saved = await run_in_threadpool(callers.remember, s, turn.tenant_id, turn.call_id, heard)
+            if saved.get("ok"):
+                turn.caller_name = saved["name"]
+                turn.info.setdefault("tools", []).append(
+                    {"name": callers.TOOL, "status": "succeeded", "execution_id": "", "via": "speech"}
+                )
     if turn.caller_name:  # also when it was saved earlier in this call, after the prompt was written
         extra.append(ChatMessage("system", f"The caller's name is {turn.caller_name}. Don't ask for it again."))
     head = 1 if msgs and msgs[0].role == "system" else 0
     msgs = msgs[:head] + extra + msgs[head:]
     offered = await run_in_threadpool(tools.specs, s, turn.cfg)
-    if turn.ask_caller_name:
+    if turn.can_save_name and not turn.caller_name:
         offered.append(callers.SPEC)
     actor = Actor(tenant_id=turn.tenant_id, country=turn.country, source=turn.source, call_id=turn.call_id)
     used: list[dict[str, Any]] = turn.info.setdefault("tools", [])
@@ -159,13 +172,17 @@ async def respond(
             label = TOOL_LABELS.get(c.name, "Working on it")
             yield {"tool": {"name": c.name, "label": label, "status": "running"}}
             if c.name == callers.TOOL:  # built in, not a business tool: it only notes the name on this call
-                res: dict[str, Any] = (
-                    await run_in_threadpool(callers.remember, s, turn.tenant_id, turn.call_id, c.arguments.get("name"))
-                    if turn.ask_caller_name
-                    else {"ok": False, "error": "not_available"}
-                )
+                name = c.arguments.get("name")
+                caller_words = " ".join(m.content for m in msgs if m.role == "user")
+                res: dict[str, Any]
+                if not turn.can_save_name or turn.caller_name:
+                    res = {"ok": False, "error": "not_available"}
+                elif not callers.was_said(name, caller_words):  # a model must not invent a name ("User")
+                    res = {"ok": False, "error": "name_not_said", "hint": "Save only a name the caller said."}
+                else:
+                    res = await run_in_threadpool(callers.remember, s, turn.tenant_id, turn.call_id, name)
                 if res.get("ok"):
-                    turn.ask_caller_name, turn.caller_name = False, res["name"]
+                    turn.caller_name = res["name"]
                 status = "succeeded" if res.get("ok") else "failed"
                 used.append({"name": c.name, "status": status, "execution_id": ""})
                 yield {"tool": {"name": c.name, "label": label, "status": status}}
