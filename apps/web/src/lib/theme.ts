@@ -2,7 +2,7 @@
 // Appearance: light or dark mode, and the dark theme. Stored in the browser only (localStorage), applied to <html>
 // as data-mode and data-theme before the page paints, so there is no flash of the wrong colours.
 
-export type Mode = "light" | "dark" | "system";
+export type Mode = "light" | "dark";
 export type DarkTheme = { id: string; name: string; deep: string; sheen: string };
 
 /** Every dark theme has the same near-black to colour gradient with a diagonal sheen; only the hue changes. */
@@ -18,18 +18,22 @@ export const DARK_THEMES: DarkTheme[] = [
 export const MODE_KEY = "xv-mode";
 export const THEME_KEY = "xv-theme";
 export const DEFAULT_THEME = "violet";
+export const DEFAULT_MODE: Mode = "light";
+
+/** Anything other than "dark" (nothing stored, or the retired "system" value) means light. */
+export function toMode(value: string | null): Mode {
+  return value === "dark" ? "dark" : DEFAULT_MODE;
+}
 
 /** Runs inline in <head> before first paint. Must stay self-contained (no imports). */
 export const THEME_BOOT_SCRIPT = `(function(){try{
-var d=document.documentElement,m=localStorage.getItem("${MODE_KEY}")||"light",t=localStorage.getItem("${THEME_KEY}")||"${DEFAULT_THEME}";
+var d=document.documentElement,m=localStorage.getItem("${MODE_KEY}"),t=localStorage.getItem("${THEME_KEY}")||"${DEFAULT_THEME}";
 var ok=${JSON.stringify(DARK_THEMES.map((t) => t.id))};if(ok.indexOf(t)<0)t="${DEFAULT_THEME}";
-var dark=m==="dark"||(m==="system"&&window.matchMedia("(prefers-color-scheme: dark)").matches);
-d.dataset.mode=dark?"dark":"light";d.dataset.theme=t;
+d.dataset.mode=m==="dark"?"dark":"light";d.dataset.theme=t;
 }catch(e){}})();`;
 
 export function applyAppearance(mode: Mode, theme: string) {
   const d = document.documentElement;
-  const dark = mode === "dark" || (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  d.dataset.mode = dark ? "dark" : "light";
+  d.dataset.mode = mode;
   d.dataset.theme = theme;
 }

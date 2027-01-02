@@ -78,3 +78,65 @@ test only:
   LiveKit SIP address.
 - Kill switches: the organisation's "Pause all phone calls" on Phone numbers, and `XV_TELEPHONY_ENABLED=false` for
   the whole platform.
+
+## Billing and analytics (Phase 7)
+
+- No plans or prices are built in. As a platform admin, open **Admin → Billing**, add a tax rate and FX rate if you
+  want them, create a plan with a fee and per-use prices, then activate it (and mark it default for new
+  organisations if you like). Assign it to an organisation from the Organisations table.
+- The billing job rates new use, closes ended periods and issues invoices inside the API every 5 minutes
+  (`XV_BILLING_JOB=true`, default; tests turn it off). "Run billing now" and "Close the period now" do it at once.
+- Pay invoices with the **test payment provider** (development only, refused in staging and production): pick
+  "Payment succeeds" or "Payment declines" on the invoice. It signs its own webhook (`XV_TEST_PAYMENT_SECRET`) and
+  settles through `POST /v1/webhooks/payments/test`. No money moves. The real gateway is awaiting configuration.
+- `XV_BILLING_REQUIRE_PLAN=true` blocks calls for organisations without a plan (default off);
+  `XV_BILLING_BLOCK_PAST_DUE` (default on) blocks new calls while an invoice is overdue
+  (`XV_BILLING_INVOICE_DUE_DAYS`, default 15).
+- **Analytics** shows calls by day in the organisation's time zone; charges appear only for owners and admins.
+
+## Healthcare Mode (Phase 8)
+
+Use synthetic data only. Never enter real patient information.
+
+- Start the API with `XV_HEALTHCARE_ENABLED=true` (default off). The organisation must be in the US and its owner
+  signed in with two-factor.
+- As the owner, open **Healthcare** and ask for Healthcare Mode. Write a policy and have another member (for example
+  an invited **privacy officer**) approve it. Set call retention on the **Retention** tab.
+- As a platform admin with two-factor, open **Admin → Healthcare**: record a BAA for each AI provider you will use
+  (for development the mock provider), mark it PHI-eligible, record the customer's BAA, run the control tests, then
+  activate. The person who asked cannot be the one who activates; the gate lists anything missing.
+- Once active, viewers and agent designers see calls without transcripts or numbers; every look at a call is in
+  **Healthcare → PHI access log**. Anyone can **Report an incident**.
+- `XV_HEALTHCARE_CONTROL_TEST_MAX_AGE_DAYS` (default 30) sets how recent the control tests must be.
+
+## Operations, backups and load testing (Phase 9)
+
+- **Signing keys.** In development access tokens use HS256 with `XV_JWT_SECRET`. To try Ed25519 as in production,
+  set `XV_JWT_KEYS` to the output of `uv run python -m xplovoice_api.ops gen-jwt-key`. Public keys are at
+  http://localhost:8000/.well-known/jwks.json.
+- **Readiness checks.** `uv run python -m xplovoice_api.ops preflight` (warnings only in development). The same
+  checks run from **Admin → Operations**.
+- **Backup role.** New databases get `xplovoice_backup` from `postgres-init.sql`. For a database created before
+  Phase 9, run as the postgres superuser:
+
+  ```sql
+  create role xplovoice_backup login bypassrls password 'xplovoice_backup';
+  grant pg_read_all_data to xplovoice_backup;
+  ```
+
+- **Backups and drills** need the PostgreSQL 16 client (`pg_dump`, `pg_restore`):
+
+  ```bash
+  export XV_BACKUP_DATABASE_URL=postgresql+psycopg://xplovoice_backup:xplovoice_backup@localhost:5432/xplovoice
+  export XV_RESTORE_ADMIN_URL=postgresql+psycopg://postgres:<postgres password>@localhost:5432/postgres
+  export XV_BACKUP_KEY=$(uv run python -m xplovoice_api.ops gen-backup-key)
+  uv run python -m xplovoice_api.ops backup          # into ./backups
+  uv run python -m xplovoice_api.ops verify-backup   # restore drill of the newest backup
+  ```
+
+  The backup tests use `XV_TEST_SUPERUSER_URL` (default `postgres:postgres-ci-only@localhost`) and
+  `XV_TEST_BACKUP_URL`.
+- **Load test.** See [the load test report](benchmarks/phase-9-load.md) for the commands; raise
+  `XV_API_RATE_LIMIT_PER_MINUTE` because the load generator is one address.
+- **Smoke test.** `uv run python -m xplovoice_api.ops smoke --api http://localhost:8000 --web http://localhost:3000 --dev`.
+- Staging and production: [deployment](operations/deployment.md).

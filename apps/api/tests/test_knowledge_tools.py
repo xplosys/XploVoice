@@ -324,6 +324,99 @@ def test_tools_run_only_when_granted_enabled_valid_and_never_twice(client, owner
     assert statuses.count("rejected") == 4 and statuses.count("succeeded") == 2 and statuses.count("failed") == 1
 
 
+def test_booking_says_when_the_caller_already_has_an_appointment(client, owner_engine):
+    """A caller with an upcoming booking hears about it, and a second one is booked only for a different reason."""
+    t = register(client)
+    actor, cfg, vid, _ = _actor_cfg(client, t, owner_engine, tools=["check_availability", "book_appointment"])
+
+    def ex(key, args):
+        return run(
+            tools.execute(
+                actor=actor,
+                cfg=cfg,
+                version_id=vid,
+                key=key,
+                args=args,
+                idempotency_key=uuid.uuid4().hex,
+                business_name="Acme",
+            )
+        )
+
+    slots = ex("check_availability", {}).result["slots"]
+    first = ex("book_appointment", {"start": slots[0]["start"], "name": "Ravi", "phone": "+919812345678"})
+    assert first.status == "succeeded" and first.result["booked"] is True
+    # Same caller again: nothing booked, the agent is told about the existing appointment.
+    dup = ex("book_appointment", {"start": slots[1]["start"], "name": "Ravi", "phone": "09812345678"})
+    assert dup.status == "succeeded" and dup.result["booked"] is False and dup.result["already_booked"] is True
+    assert dup.result["existing_appointment"]["reference"] == first.result["reference"]
+    assert "another new appointment with the same number" in dup.result["say"]
+    assert len(client.get("/v1/appointments", headers=h(t)).json()) == 1
+    # The caller wants another one for something else: booked.
+    extra = ex(
+        "book_appointment",
+        {"start": slots[1]["start"], "name": "Ravi", "phone": "+919812345678", "notes": "Eye test", "additional": True},
+    )
+    assert extra.status == "succeeded" and extra.result["booked"] is True
+    # Someone else books as before.
+    other = ex("book_appointment", {"start": slots[2]["start"], "name": "Meera", "phone": "+919898989898"})
+    assert other.result["booked"] is True
+    assert len(client.get("/v1/appointments", headers=h(t)).json()) == 3
+
+
+def test_phone_caller_cancels_their_own_booking_and_enquiries_become_leads(client, owner_engine, monkeypatch):
+    """On a phone call the caller's number finds their booking (no reference needed) and goes on their lead."""
+    from xplovoice_api.modules.m09_tools import registry
+
+    t = register(client)
+    actor, cfg, vid, _ = _actor_cfg(
+        client, t, owner_engine, tools=["check_availability", "book_appointment", "cancel_appointment", "create_lead"]
+    )
+    client.put("/v1/tools/cancel_appointment/policy", headers=h(t), json={"enabled": True, "require_approval": False})
+    caller = {"number": None}
+    monkeypatch.setattr(registry, "_caller_number", lambda s, c: caller["number"])
+
+    def ex(key, args):
+        return run(
+            tools.execute(
+                actor=actor,
+                cfg=cfg,
+                version_id=vid,
+                key=key,
+                args=args,
+                idempotency_key=uuid.uuid4().hex,
+                business_name="Acme",
+            )
+        )
+
+    # Without a caller ID and without a reference, the agent is told to ask for the reference.
+    assert ex("cancel_appointment", {}).result["error"] == "reference_needed"
+    caller["number"] = "+919812345678"
+    slot = ex("check_availability", {}).result["slots"][0]["start"]
+    booked = ex("book_appointment", {"start": slot, "name": "Ravi"})  # no number given: the caller ID is kept
+    assert booked.result["booked"] is True
+    caller["number"] = "+919898989898"  # someone else calling can't cancel it
+    assert ex("cancel_appointment", {}).result["error"] == "not_found"
+    caller["number"] = "+919812345678"
+    done = ex("cancel_appointment", {"reason": "Can't make it"})
+    assert done.status == "succeeded" and done.result["cancelled"] is True
+    assert done.result["reference"] == booked.result["reference"] and "cancelled" in done.result["say"]
+    assert client.get("/v1/appointments", headers=h(t)).json()[0]["status"] == "cancelled"
+    # An enquiry: the lead carries the caller's number and a rating for sales.
+    lead = ex("create_lead", {"name": "Ravi", "interest": "A website for my shop", "timeline": "next month"})
+    assert lead.status == "succeeded" and lead.result["rating"] == "hot" and lead.result["qualification_score"] == 75
+    leads = client.get("/v1/leads", headers=h(t)).json()
+    assert leads[0]["phone"] == "+919812345678"
+    # Two upcoming bookings on one number: the agent is told to ask which one, nothing is cancelled.
+    caller["number"] = "+919700000001"
+    slots = ex("check_availability", {}).result["slots"]
+    a1 = ex("book_appointment", {"start": slots[1]["start"], "name": "Asha"})
+    a2 = ex("book_appointment", {"start": slots[2]["start"], "name": "Asha", "additional": True})
+    which = ex("cancel_appointment", {})
+    assert which.result["error"] == "which_booking" and a2.result["reference"] in which.result["message"]
+    picked = ex("cancel_appointment", {"reference": a1.result["reference"]})
+    assert picked.result["cancelled"] is True and picked.result["reference"] == a1.result["reference"]
+
+
 def test_sensitive_actions_wait_for_a_person(client, owner_engine):
     t = register(client)
     operator = invite_and_join(client, t, "operator")
@@ -446,6 +539,34 @@ def test_mock_model_without_tool_support_still_answers(client, owner_engine):
         as_owner(owner_engine, "update ai_models set function_calling = true where model_key = 'mock-chat'")
 
 
+def test_voice_call_says_when_tools_are_unavailable_and_books_nothing(client, owner_engine, redis_client):  # noqa: F811
+    # Reported from live voice: the agent "booked" but nothing reached Appointments, because the routed LLM had
+    # function calling off. The turn still answers, but now tells the browser why and tells the model not to claim it.
+    t = register(client)
+    cal = calendar(client, t)
+    a = agent(client, t, owner_engine, tools=["check_availability", "book_appointment"], booking_calendar_id=cal["id"])
+    call_id = client.post("/v1/voice/sessions", headers=h(t), json={"agent_id": a["id"]}).json()["call_id"]
+    hdr = WK | {"Authorization": f"Bearer {job_token(redis_client, call_id)}"}
+    client.post(f"/internal/v1/calls/{call_id}/bootstrap", headers=hdr, json={"worker_id": "w1"})
+    body = {
+        "request_id": "turn-0001",
+        "language": "en-IN",
+        "messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Book me in, I'm Kiran"}],
+    }
+    as_owner(owner_engine, "update ai_models set function_calling = false where model_key = 'mock-chat'")
+    try:
+        with client.stream("POST", f"/internal/v1/calls/{call_id}/llm", headers=hdr, json=body) as r:
+            evs = [json.loads(line[6:]) for line in r.iter_lines() if line.startswith("data: ")]
+    finally:
+        as_owner(owner_engine, "update ai_models set function_calling = true where model_key = 'mock-chat'")
+    notices = [e["notice"] for e in evs if "notice" in e]
+    assert len(notices) == 1 and notices[0]["code"] == "tools_unavailable"
+    assert "function calling" in notices[0]["message"]
+    assert any("no function calling" in x for x in notices[0]["reasons"])
+    assert not any("tool" in e for e in evs) and evs[-1]["done"] is True and any("t" in e for e in evs)
+    assert client.get("/v1/appointments", headers=h(t)).json() == []
+
+
 def test_tools_during_a_voice_call_go_through_the_worker_api(client, owner_engine, redis_client):  # noqa: F811
     t = register(client)
     cal = calendar(client, t)
@@ -470,11 +591,53 @@ def test_tools_during_a_voice_call_go_through_the_worker_api(client, owner_engin
         ("book_appointment", "running"),
         ("book_appointment", "succeeded"),
     ]
+    # the finished booking carries a short confirmation for the browser (live voice panel), without the caller's name
+    booked = tool_evs[-1]["detail"]
+    assert booked["reference"] and booked["start"] and booked["say"] and "Kiran" not in json.dumps(tool_evs)
+    assert ["detail" in e for e in tool_evs] == [False, False, False, True]
     assert evs[-1]["done"] is True and any("t" in e for e in evs)
     appt = client.get("/v1/appointments", headers=h(t)).json()[0]
     assert appt["source"] == "call" and appt["call_id"] == call_id
     events = {e["type"] for e in client.get(f"/v1/calls/{call_id}", headers=h(t)).json()["events"]}
     assert "tools.used" in events
+
+    assert appt["reference"] == booked["reference"] and appt["id"] == booked["id"]
+
+
+def test_tool_detail_confirms_what_was_created_and_never_contact_details():
+    from xplovoice_api.modules.m09_tools.conversation import tool_detail
+
+    appt = {
+        "ok": True,
+        "booked": True,
+        "id": "a1",
+        "reference": "AP-1",
+        "calendar": "Main",
+        "start": "2026-12-04T10:00",
+        "say": "Friday at 10 AM",
+        "status": "booked",
+        "customer_name": "Asha Rao",
+    }
+    assert tool_detail("book_appointment", "succeeded", appt) == {
+        "id": "a1",
+        "reference": "AP-1",
+        "calendar": "Main",
+        "start": "2026-12-04T10:00",
+        "say": "Friday at 10 AM",
+    }
+    lead = {"ok": True, "lead_created": True, "lead_id": "l1", "qualification_score": 25, "callback_scheduled": True}
+    assert tool_detail("create_lead", "succeeded", lead) == {
+        "lead_id": "l1",
+        "qualification_score": 25,
+        "callback_scheduled": True,
+    }
+    assert tool_detail(
+        "create_ticket", "succeeded", {"ticket_id": "t1", "reference": "TK-1", "priority": "high", "name": "Neel"}
+    ) == {"ticket_id": "t1", "reference": "TK-1", "priority": "high"}
+    assert tool_detail("book_appointment", "pending_approval", appt) is None  # nothing was created yet
+    assert tool_detail("book_appointment", "failed", {"error": "x"}) is None
+    assert tool_detail("check_availability", "succeeded", {"slots": []}) is None  # reads only
+    assert tool_detail("create_lead", "succeeded", "not a dict") is None
 
 
 # ================================================================================================ M11 workflows

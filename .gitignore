@@ -14,3 +14,15 @@ coverage/
 tsconfig.tsbuildinfo
 # Redis snapshots written by a local redis-server
 dump.rdb
+# Phase 9 deployment: real settings, secrets and backups never enter the repository
+infra/env/*.env
+infra/env/secrets/
+infra/env/livekit.*.yaml
+infra/env/sip.*.yaml
+infra/env/.deployed-*
+backups/
+apps/api/backups/
+
+# Server-only Caddy sites and compose additions (infra/caddy/sites/README.md)
+infra/caddy/sites/*.caddy
+infra/compose/docker-compose.local.yml

@@ -13,7 +13,7 @@ later phase), *planned*, *awaiting configuration* (code path exists but needs a 
 |---|---|---|---|---|
 | M01 | Identity, authentication, MFA, sessions | 1 | done | `apps/api/xplovoice_api/modules/m01_identity`; email verification sending is awaiting configuration |
 | M02 | Tenants, members, invitations, regional settings | 1 | done | `modules/m02_tenant`; invitation email is awaiting configuration (dev returns the link) |
-| M03 | AI provider registry and gateway | 2 | done | `modules/m03_ai`: catalog, adapters (OpenAI, Anthropic, Deepgram, ElevenLabs, Sarvam, OpenAI-compatible self-hosted, Piper, dev-only mock), tenant routing, failover, circuit breaker, encrypted customer keys, admin catalog console. Managed vendor accounts and price lists are awaiting configuration |
+| M03 | AI provider registry and gateway | 2 | done | `modules/m03_ai`: catalog, adapters (OpenAI, Anthropic, Deepgram, ElevenLabs, Sarvam incl. Bulbul V4 Flash TTS, OpenAI-compatible self-hosted, Piper, dev-only mock), tenant routing, failover, circuit breaker, encrypted customer keys, admin catalog console. Managed vendor accounts and price lists are awaiting configuration |
 | M04 | Telephony carriers, trunks, numbers | 6 | done (Phase 6 scope) | `modules/m04_telephony`: adapter contract, customer SIP trunks through LiveKit SIP, development-only simulated carrier, encrypted trunk secrets, numbers unique across tenants, destination policy and kill switch, verified and deduplicated carrier webhooks, usage in billing pulses (ADR-0009). Numbers from XploVoice await a carrier contract |
 | M05 | Agent builder and versioning | 3, 4 | done (Phase 4 scope) | `modules/m05_agents`: all MP §9 fields, ten templates, immutable versions with content hashes and notes, readiness checks, lifecycle draft/testing/published/paused/archived, publish with a test-call gate, rollback, append-only publication history (ADR-0007). Knowledge base and tool grants are stored and run from Phase 5; transfer and recording run with telephony in Phase 6 |
 | M06 | Inbound routing and queues | 6 | done (Phase 6 scope) | `modules/m06_inbound`: number-to-tenant routing, routes with queue and fallback, queue tick; hold audio not played |
@@ -25,12 +25,18 @@ later phase), *planned*, *awaiting configuration* (code path exists but needs a 
 | M12 | Knowledge base and retrieval | 5 | done (Phase 5 scope) | `modules/m12_knowledge`: scanned uploads, text extraction, chunking, full-text retrieval; embeddings awaiting configuration |
 | M13 | Integrations | 5 | partial | `modules/m13_integrations`: event outbox, signed webhooks with retries; CRM and calendar connectors awaiting configuration |
 | M14 | Support tickets and notifications | 5 | partial | `modules/m14_support`: tickets, comments, escalation tickets, approved templates; SMS and email delivery awaiting configuration |
-| M15 | Usage metering, billing, plans | 2, 7 | partial | `modules/m15_usage`: append-only usage events in provider units, provider cost ledger, usage summary. Plans, invoices and charging in Phase 7 |
-| M16 | Analytics and reporting | 7 | planned | |
+| M15 | Usage metering, billing, plans | 2, 7 | done (Phase 7 scope) | `modules/m15_usage`: usage events and provider cost (Phase 2); plans with dated prices, subscriptions, trials, rating into an append-only charge ledger, included use, quotas, spending limits and alerts, invoices with tax, test payment provider (ADR-0010). Payment gateway awaiting configuration |
+| M16 | Analytics and reporting | 7 | done (Phase 7 scope) | `modules/m16_analytics`: calls, talk time, handled by the agent, transfers, agents, channels, end reasons and outcomes by day in the organisation's time zone; charges for billing roles |
 | M17 | Platform administration and audit | 1, 7 | partial | Hash-chained audit log, tenant suspend/reactivate (`modules/m17_admin`) |
-| M18 | Observability and operations | 1 | partial | Health, readiness, Prometheus metrics, OpenTelemetry hooks (`modules/m18_ops`) |
+| M18 | Observability and operations | 1, 9 | done (Phase 9 scope) | `modules/m18_ops`: health, readiness, metrics; readiness checks (preflight), audit chain verification, encrypted backups and restore drills, smoke test, operations console, JWKS (ADR-0012) |
 | M22-core | Consent and do-not-call (CR-023) | 6 | done | `modules/m22_consent`: consent records, do-not-call list, opt-out on calls; recording storage awaiting configuration |
-| M19–M25 | Healthcare modules (LLD v1.3) | 8 | planned | Healthcare mode stays disabled until the activation gate evidence exists |
+| M19 | Healthcare activation and policy | 8 | done (Phase 8 scope) | `modules/m19_healthcare`: request, 11-check activation gate, four-eyes activation, versioned policies with second-person approval, suspension; admin console (ADR-0011) |
+| M20 | PHI inventory and redaction | 8 | done (Phase 8 scope) | `modules/m20_phi`: per-organisation inventory, redaction of stored text, payload minimization, number masking |
+| M21 | Vendor BAAs and PHI eligibility | 8 | done (Phase 8 scope) | `modules/m21_vendors`: append-only vendor BAA records; routing uses only eligible providers, fallback included |
+| M22-healthcare | Recording consent in Healthcare Mode | 8 | partial | `m22_consent/recordings.py`: access needs the policy, consent and phi:read, logged; recording storage awaiting configuration |
+| M23 | PHI access log and incidents | 8 | done (Phase 8 scope) | `modules/m23_audit`: append-only PHI access log; incidents, four-factor assessment, notice plan |
+| M24 | Retention, legal holds, rights requests | 8 | done (Phase 8 scope) | `modules/m24_retention`: retention purge through a guarded definer function, holds, rights requests with second-person decision, export |
+| M25 | Control tests and evidence | 8 | done (Phase 8 scope) | `modules/m25_evidence`: control tests, evidence, risk register, compliance report |
 
 ## Requirement traceability (Phase 1)
 
@@ -107,3 +113,42 @@ later phase), *planned*, *awaiting configuration* (code path exists but needs a 
 | Addendum D | Transfer with destination checks | `m08_calls/internal.py::transfer` | `test_transfer_success_failure_and_destination_rules`, `test_transfer_success_ends_the_agent_leg`, `test_failed_transfer_comes_back_and_takes_a_message` |
 | Addendum D | Billing pulses | `m04_telephony/service.py::finalize` | `test_usage_is_billed_in_carrier_pulses` |
 | Addendum D | Keypad tones (DTMF) | `xplovoice_engine/session.py`, `xplovoice_worker/livekit_channel.py` | `test_keypad_digits_become_a_typed_reply_and_zero_asks_for_a_person` |
+
+## Requirement traceability (Phase 7)
+
+| Requirement source | Requirement | Implementation | Test |
+|---|---|---|---|
+| Master prompt §22, CR-022 | Plans, dated prices, no seeded prices or vendors | `0007_billing.py`, `m15_usage/billing_admin.py` | `test_no_plans_or_prices_are_seeded_and_only_platform_admins_write_the_catalog`, `test_plan_activation_needs_a_fee_and_prices_are_append_only` |
+| Master prompt §22 | INR and USD; provider cost kept apart from tenant charges | `billing.py::rate`, `billing_admin.py::overview` | `test_phone_minutes_rated_with_included_minutes_then_invoiced_with_tax`, `test_admin_assigns_credits_voids_and_sees_cost_next_to_charges` |
+| Master prompt §22 | Idempotent billing events, auditable ledger | `charge_ledger` (append-only, unique source key) | `test_rating_is_idempotent_keeps_the_price_in_force_and_skips_customer_keys`, `test_billing_permissions_isolation_and_append_only_ledger` |
+| Master prompt §22 | Subscriptions, trials, pay-as-you-go, plan changes | `billing.py::subscribe`, `close_due` | `test_trial_waives_the_fee_and_ends_into_a_paid_period`, `test_plan_change_and_cancellation_apply_when_the_period_ends`, `test_default_plan_on_registration` |
+| Master prompt §22, CR-013 | Quotas, spending limits, cost alerts, plan limits | `billing.py::admission`, `_alerts` | `test_spending_limit_alerts_once_and_hard_limit_blocks_new_calls`, `test_quota_blocks_inbound_and_defers_campaign_calls`, `test_plan_limits_on_agents_numbers_and_concurrent_calls`, `test_overdue_invoice_blocks_new_calls_until_paid` |
+| Master prompt §22 | Invoices with tax | `billing.py::issue_invoice` | `test_phone_minutes_rated_with_included_minutes_then_invoiced_with_tax` |
+| Master prompt §22 | Payments (test provider only), verified deduplicated webhooks | `m15_usage/payments.py` | `test_test_payment_settles_through_the_signed_webhook_once`, `test_wrong_amount_in_a_webhook_fails_the_payment`, `test_test_payment_provider_is_refused_in_production` |
+| Master prompt Phase 7 | Analytics | `m16_analytics/router.py` | `test_analytics_counts_calls_outcomes_and_charges` |
+
+## Requirement traceability (Phase 8)
+
+| Requirement source | Requirement | Implementation | Test |
+|---|---|---|---|
+| LLD v1.3 M19 | Off by default; gate; four-eyes activation; versioned policy | `0008_healthcare.py`, `m19_healthcare/gate.py`, `admin.py`, `router.py` | `test_healthcare_mode_is_off_by_default_and_changes_nothing`, `test_activation_gate_and_four_eyes`, `test_gate_names_what_is_missing`, `test_policy_versions_need_a_second_person`, `test_request_needs_us_two_factor_and_synthetic_data` |
+| LLD v1.3 M20 | Redaction and minimization | `m20_phi/classify.py`, `m13_integrations/events.py` | `test_redaction_masks_identifiers_and_minimize_keeps_only_ids`, `test_audit_log_phi_log_and_webhooks_hold_no_phi` |
+| LLD v1.3 M21 | PHI only to vendors with a BAA | `m21_vendors/service.py`, `m03_ai/routing.py::candidates` | `test_phi_goes_only_to_providers_with_a_baa_in_force_including_fallback`, `test_expired_vendor_baa_is_skipped` |
+| LLD v1.3 M22 | Recording consent; administrative guardrail | `m22_consent/recordings.py`, `m05_agents/runtime.py` | `test_recording_needs_consent_a_phi_role_and_the_policy`, `test_every_agent_gets_the_guardrail_and_the_privacy_notice` |
+| LLD v1.3 M23 | Minimum necessary, PHI access log, incidents | `m08_calls/router.py::_restrict`, `m23_audit/` | `test_phi_is_withheld_without_phi_read_and_every_access_is_logged`, `test_incident_assessment_schedules_the_right_notices`, `test_notification_plan_for_large_breaches_and_business_associates` |
+| LLD v1.3 M24 | Retention, legal holds, rights requests | `purge_call_content`, `m24_retention/router.py` | `test_retention_purges_old_call_content_except_under_legal_hold`, `test_rights_requests_are_decided_by_a_second_person_exported_and_deleted` |
+| LLD v1.3 M25 | Control tests, evidence | `m25_evidence/` | `test_control_tests_evidence_and_report`, `test_a_failing_control_test_blocks_activation` |
+| LLD v1.3 | Privacy officer role; suspension | `core/permissions.py`, `m15_usage/billing.py::admission` | `test_privacy_officer_role`, `test_suspension_stops_new_calls_but_keeps_every_protection` |
+
+## Requirement traceability (Phase 9)
+
+| Requirement source | Requirement | Implementation | Test |
+|---|---|---|---|
+| Master prompt §28 Security | Asymmetric token signing with rotation; algorithm-confusion protection | `core/security.py`, `m18_ops/router.py` (JWKS) | `test_access_tokens_are_signed_with_ed25519_and_published_in_jwks`, `test_forged_tokens_are_refused`, `test_signing_key_rotation` |
+| Master prompt §28 Security | Authorization on every route; tenant isolation; mass assignment; injection | route sweeps over the OpenAPI schema | `test_every_tenant_route_needs_a_valid_token`, `test_every_admin_route_refuses_tenant_users_and_records_it`, `test_every_worker_route_needs_the_worker_key`, `test_tenant_id_and_admin_flag_in_a_body_are_ignored`, `test_injection_payloads_are_plain_data` |
+| Master prompt §28 Security | Size and rate limits; headers; no leaks; safe configuration; secrets from files | `core/limits.py`, `main.py`, `core/config.py::validate` | `test_oversized_requests_are_refused_before_they_are_read`, `test_per_address_rate_limit`, `test_security_headers_and_cors`, `test_errors_do_not_leak_internals`, `test_production_refuses_to_start_with_development_secrets`, `test_secrets_can_come_from_files`, `test_production_turns_off_api_docs` |
+| Master prompt §28 Performance | Load testing | `scripts/load_test.py`, in-progress limit, commit before response | [phase-9-load.md](benchmarks/phase-9-load.md) |
+| Master prompt §28 Voice quality | Latency against 1.5 s, per-call and per-agent quality; WER, noise, audio checks | `m16_analytics/quality.py`, `xplovoice_engine/quality.py`, `turns.py::EnergyVad` | `test_voice_quality.py` (20 tests) |
+| Master prompt §28 Backup and DR | Encrypted backups, restore drill, retention, decrypt for restore | `m18_ops/backup.py`, `ops.py`, `scripts/backup-loop.sh` | `test_encrypted_backup_and_restore_drill`, `test_altered_truncated_or_wrongly_keyed_backups_fail_the_drill`, `test_backup_chunks_cannot_be_reordered_or_dropped`, `test_decrypt_backup_command_gives_a_dump_pg_restore_reads`, `test_backup_retention_keeps_the_newest` |
+| Master prompt §28, §30 | Readiness checks, audit chain, smoke test, operations console | `m18_ops/preflight.py`, `core/audit.py::verify_chain`, `m18_ops/smoke.py`, `m18_ops/admin.py` | `test_preflight_in_production_names_every_unsafe_setting`, `test_preflight_passes_configuration_checks_when_production_is_set_up`, `test_audit_chain_verifies_and_detects_tampering`, `test_smoke_test_against_the_app`, `test_operations_console_is_platform_admin_only_and_audited` |
+| Master prompt §30 Deployment | Staging and production on one VPS; monitoring; rollback | `infra/compose/docker-compose.prod.yml`, `infra/deploy/deploy.sh`, `infra/monitoring/`, `infra/caddy/` | CI `deploy-config` job; [deployment](operations/deployment.md) |

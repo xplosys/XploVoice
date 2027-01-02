@@ -20,6 +20,7 @@ from ...core.errors import ApiError, bad_request, conflict, not_found
 from ...core.permissions import Perm, has
 from ..m01_identity.models import User
 from ..m02_tenant.models import Membership
+from ..m15_usage import billing
 from .checks import readiness
 from .models import Agent, AgentPublication, AgentTemplate, AgentVersion
 from .schemas import (
@@ -210,6 +211,13 @@ def create_agent(data: AgentCreate, ctx: Ctx = Depends(require(Perm.AGENTS_MANAG
         if not t or t.status != "active":
             raise bad_request("unknown_template", "That template does not exist")
         cfg = data.config or AgentConfig.model_validate(t.config)
+    limit = billing.plan_limit(ctx.session, "max_agents")
+    if limit is not None:
+        n = ctx.session.scalar(
+            select(func.count()).select_from(Agent).where(Agent.tenant_id == ctx.tenant.id, Agent.status != "archived")
+        )
+        if (n or 0) >= limit:
+            raise ApiError(402, "plan_limit", f"Your plan allows {limit} agents. Archive one or change plan.")
     a = Agent(
         tenant_id=ctx.tenant.id,
         name=data.name.strip(),
@@ -235,8 +243,14 @@ def read_agent(agent_id: UUID, ctx: Ctx = Depends(require(Perm.AGENTS_READ))) ->
 
 @router.put("/v1/agents/{agent_id}", response_model=AgentOut)
 def update_agent(agent_id: UUID, data: AgentUpdate, ctx: Ctx = Depends(require(Perm.AGENTS_MANAGE))) -> AgentOut:
-    a, _ = get_agent(ctx, agent_id)
+    a, latest = get_agent(ctx, agent_id)
     _not_archived(a)
+    if data.base_version is not None and data.base_version != latest.version:
+        raise conflict(
+            "agent_changed",
+            f"This agent was changed to version {latest.version} after you opened it (version {data.base_version}). "
+            "Reload the page to see the latest version, then make your change again.",
+        )
     a.name, a.description = data.name.strip(), data.description.strip()
     v, created = _save_version(ctx, a, data.config, data.note)
     if created:

@@ -16,6 +16,7 @@ export function AiKeyForm({ providers }: { providers: { key: string; name: strin
         <div><Label htmlFor="secret">API key</Label>
           <Input id="secret" name="secret" type="password" autoComplete="off" required minLength={8} maxLength={512} /></div>
       </div>
+      <p className="text-xs text-slate-500">For Plivo, enter your Auth ID and Auth Token together as <code>AUTH_ID:AUTH_TOKEN</code> (both are on the Plivo console overview page).</p>
       <p className="text-xs text-slate-500">Keys are encrypted at rest, used only by the XploVoice servers, and never shown again. Usage on your own key is billed to you by the provider.</p>
     </ActionForm>
   );

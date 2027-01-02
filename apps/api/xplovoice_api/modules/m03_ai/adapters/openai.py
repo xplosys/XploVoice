@@ -105,6 +105,18 @@ class OpenAIChat(LLMAdapter):
         return r.is_success
 
 
+AUDIO_EXTENSIONS = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/flac": "flac",
+}
+
+
 class OpenAITranscribe(STTAdapter):
     async def transcribe(self, ep: Endpoint, *, model: str, audio: bytes, mime: str, language: str | None) -> STTResult:
         data = {"model": model, "response_format": "verbose_json"}
@@ -115,7 +127,8 @@ class OpenAITranscribe(STTAdapter):
                 f"{ep.base_url}/audio/transcriptions",
                 headers=_headers(ep),
                 data=data,
-                files={"file": ("audio", audio, mime)},
+                # Groq (and other OpenAI-compatible hosts) pick the decoder from the file extension.
+                files={"file": (f"audio.{AUDIO_EXTENSIONS.get(mime.split(';')[0].strip(), 'wav')}", audio, mime)},
             )
         except httpx.TransportError as e:
             raise ProviderError(f"openai-stt: connection failed ({type(e).__name__})") from None
@@ -128,17 +141,80 @@ class OpenAITranscribe(STTAdapter):
         return await OpenAIChat().verify(ep)
 
 
+# Groq's speech endpoint (Orpheus models) takes at most 200 characters per request and has no default voice
+# (https://console.groq.com/docs/text-to-speech/orpheus), so longer text is sent in pieces and the WAVs joined.
+GROQ_TTS_MAX_CHARS = 200
+GROQ_DEFAULT_VOICES = {"canopylabs/orpheus-v1-english": "troy", "canopylabs/orpheus-arabic-saudi": "abdullah"}
+
+
+def split_text(text: str, limit: int) -> list[str]:
+    """Splits text into pieces of at most `limit` characters, preferring sentence, then word, boundaries."""
+    import re
+
+    pieces: list[str] = []
+    current = ""
+    for sentence in re.split(r"(?<=[.!?؟।])\s+", text.strip()):
+        words = sentence.split()
+        for word in words:
+            while len(word) > limit:  # a single overlong token
+                if current:
+                    pieces.append(current)
+                    current = ""
+                pieces.append(word[:limit])
+                word = word[limit:]
+            candidate = f"{current} {word}" if current else word
+            if len(candidate) <= limit:
+                current = candidate
+            else:
+                pieces.append(current)
+                current = word
+    if current:
+        pieces.append(current)
+    return [p for p in pieces if p]
+
+
+def join_wavs(parts: list[bytes]) -> bytes:
+    """Concatenates PCM WAV files that share one format into a single WAV."""
+    import io
+    import wave
+
+    if len(parts) == 1:
+        return parts[0]
+    frames: list[bytes] = []
+    params = None
+    for part in parts:
+        try:
+            with wave.open(io.BytesIO(part)) as w:
+                params = params or w.getparams()
+                frames.append(w.readframes(w.getnframes()))
+        except (wave.Error, EOFError):
+            raise ProviderError("openai-tts: provider returned audio that is not PCM WAV", retryable=False) from None
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as out:
+        out.setnchannels(params.nchannels)
+        out.setsampwidth(params.sampwidth)
+        out.setframerate(params.framerate)
+        out.writeframes(b"".join(frames))
+    return buf.getvalue()
+
+
 class OpenAISpeech(TTSAdapter):
     async def synthesize(
         self, ep: Endpoint, *, model: str, text: str, voice: str | None, language: str | None
     ) -> TTSResult:
-        body = {"model": model, "input": text, "voice": voice or "alloy", "response_format": "wav"}
-        try:
-            r = await http().post(f"{ep.base_url}/audio/speech", headers=_headers(ep), json=body)
-        except httpx.TransportError as e:
-            raise ProviderError(f"openai-tts: connection failed ({type(e).__name__})") from None
-        raise_for(r, "openai-tts")
-        return TTSResult(audio=r.content, mime="audio/wav", characters=len(text))
+        groq = "api.groq.com" in ep.base_url
+        voice = voice or (GROQ_DEFAULT_VOICES.get(model, "troy") if groq else "alloy")
+        pieces = split_text(text, GROQ_TTS_MAX_CHARS) if groq and len(text) > GROQ_TTS_MAX_CHARS else [text]
+        audio: list[bytes] = []
+        for piece in pieces:
+            body = {"model": model, "input": piece, "voice": voice, "response_format": "wav"}
+            try:
+                r = await http().post(f"{ep.base_url}/audio/speech", headers=_headers(ep), json=body)
+            except httpx.TransportError as e:
+                raise ProviderError(f"openai-tts: connection failed ({type(e).__name__})") from None
+            raise_for(r, "openai-tts")
+            audio.append(r.content)
+        return TTSResult(audio=join_wavs(audio), mime="audio/wav", characters=len(text))
 
     async def verify(self, ep: Endpoint) -> bool | None:
         return await OpenAIChat().verify(ep)

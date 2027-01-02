@@ -5,7 +5,7 @@ import { api, type Lead } from "@/lib/api";
 import { can, getMe } from "@/lib/me";
 import { ActionForm } from "@/components/forms/action-form";
 import { Badge, Card, Input, Label } from "@/components/ui";
-import { LEAD_TONE } from "@/lib/tones";
+import { LEAD_TONE, RATING_TONE, leadRating } from "@/lib/tones";
 import { createLeadAction } from "../workflow-actions";
 import { When } from "@/components/when";
 
@@ -22,7 +22,7 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-semibold">Leads</h1>
-        <p className="text-sm text-slate-600">People who showed interest on a call, or that your team added. The score counts 25 each for a stated need, budget, timeline and a way to reach them.</p>
+        <p className="text-sm text-slate-600">People who showed interest on a call, or that your team added. The rating comes from a score of 25 each for a stated need, budget, timeline and a way to reach them: hot 75 or more, warm 50, cold below.</p>
       </div>
       <nav className="flex flex-wrap gap-2 text-sm">
         {[undefined, ...STATUSES].map((s) => (
@@ -34,14 +34,15 @@ export default async function LeadsPage({ searchParams }: { searchParams: Promis
         {leads.length === 0 ? <p className="p-6 text-sm text-slate-600">No leads yet.</p> : (
           <table className="w-full text-sm">
             <thead className="border-b border-slate-200 text-left text-xs uppercase text-slate-500">
-              <tr><th className="px-6 py-2">Name</th><th className="px-3 py-2">Interest</th><th className="px-3 py-2">Score</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">From</th><th className="px-3 py-2">Added</th></tr>
+              <tr><th className="px-6 py-2">Name</th><th className="px-3 py-2">Phone</th><th className="px-3 py-2">Interest</th><th className="px-3 py-2">Rating</th><th className="px-3 py-2">Status</th><th className="px-3 py-2">From</th><th className="px-3 py-2">Added</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {leads.map((l) => (
                 <tr key={l.id}>
                   <td className="px-6 py-2"><Link className="font-medium text-brand-700 underline" href={`/app/leads/${l.id}`}>{l.name}</Link>{l.company && <span className="text-slate-500"> · {l.company}</span>}</td>
+                  <td className="whitespace-nowrap px-3 py-2">{l.phone ? <a className="underline" href={`tel:${l.phone}`}>{l.phone}</a> : "–"}</td>
                   <td className="max-w-xs truncate px-3 py-2">{l.interest || "–"}</td>
-                  <td className="px-3 py-2">{l.score ?? "–"}</td>
+                  <td className="px-3 py-2">{leadRating(l.score) ? <Badge tone={RATING_TONE[leadRating(l.score)!]}>{leadRating(l.score)} · {l.score}</Badge> : "–"}</td>
                   <td className="px-3 py-2"><Badge tone={LEAD_TONE[l.status]}>{l.status}</Badge></td>
                   <td className="px-3 py-2">{l.source}</td>
                   <td className="px-3 py-2 text-slate-500"><When iso={l.created_at} /></td>

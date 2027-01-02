@@ -40,11 +40,15 @@ self-hosted or LiveKit Cloud is still Xplosys's decision (Phase 0 report, sectio
   under that tenant's RLS context.
 
 **Deviations, recorded honestly**
-- Voice activity detection is energy-based with an adaptive noise floor, not Silero. Silero plugs in behind the
-  same `Vad` interface once its runtime is packaged for the worker image and measured.
+- Voice activity detection on real calls is Silero VAD (ONNX, bundled in `xplovoice_engine/models`, run by
+  onnxruntime on one thread per call) behind the `Vad` interface. Caller audio first passes WebRTC noise
+  suppression and a high-pass filter (LiveKit SDK `AudioProcessingModule`), so the detector and STT both get
+  the cleaned audio. A background voice that never pauses for 3 s is treated as background, and then speech
+  must be 2.5x louder than it. Measurements are in `docs/benchmarks/voice-noise.md`.
+- The energy detector stays for synthetic test audio and as the fallback if the model cannot load.
+  `XV_VAD=energy` and `XV_NOISE_SUPPRESSION=off` switch the new path off per worker.
 - Streaming STT partials are not used yet. STT runs on each finished utterance, and a streaming STT adapter is
-  planned with vendor accounts.
-- Both are tracked under CR-004.
+  planned with vendor accounts. Tracked under CR-004.
 
 **Consequences.**
 - One code path serves every channel.

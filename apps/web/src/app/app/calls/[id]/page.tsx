@@ -1,14 +1,15 @@
 // XploVoice | Copyright (c) 2026 Xplosys. All rights reserved. | Confidential - Proprietary to Xplosys
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { api, ApiError, type Appointment, type CallDetail, type Lead, type Ticket, type ToolExecution } from "@/lib/api";
+import { api, ApiError, type Appointment, type CallDetail, type CallQuality, type Lead, type Ticket, type ToolExecution } from "@/lib/api";
 import { EXEC_TONE, STATE_TONE, label } from "@/lib/tones";
 import { ActionForm } from "@/components/forms/action-form";
 import { simulateEventAction } from "../../telephony-actions";
 import { can, getMe } from "@/lib/me";
-import { Badge, Card } from "@/components/ui";
+import { Badge, Card, Notice } from "@/components/ui";
 import { callTone } from "@/lib/utils";
 import { When } from "@/components/when";
+import { CallQualityCard } from "@/components/voice-quality";
 
 export const metadata = { title: "Call · XploVoice" };
 
@@ -27,11 +28,12 @@ export default async function CallPage({ params }: { params: Promise<{ id: strin
   const turns = call.events.filter((e) => e.type === "turn.metrics").map((e) => e.data as Metrics);
   const q = `call_id=${encodeURIComponent(call.id)}`;
   const none = <T,>() => Promise.resolve([] as T[]);
-  const [execs, appts, leads, tickets] = await Promise.all([
+  const [execs, appts, leads, tickets, quality] = await Promise.all([
     api<ToolExecution[]>(`/v1/tools/executions?${q}`).catch(() => [] as ToolExecution[]),
     can(me, "workflows:read") ? api<Appointment[]>(`/v1/appointments?${q}`).catch(() => [] as Appointment[]) : none<Appointment>(),
     can(me, "workflows:read") ? api<Lead[]>(`/v1/leads?${q}`).catch(() => [] as Lead[]) : none<Lead>(),
     can(me, "support:read") ? api<Ticket[]>(`/v1/tickets?${q}`).catch(() => [] as Ticket[]) : none<Ticket>(),
+    call.channel === "chat" ? Promise.resolve(null) : api<CallQuality>(`/v1/calls/${encodeURIComponent(call.id)}/quality`).catch(() => null),
   ]);
   const retrieved = call.events.filter((e) => e.type === "kb.retrieved").length;
   const notable = call.events.filter((e) => !["turn.metrics", "state.changed"].includes(e.type));
@@ -51,6 +53,8 @@ export default async function CallPage({ params }: { params: Promise<{ id: strin
           {call.recoveries > 0 && <Badge tone="amber">recovered {call.recoveries}×</Badge>}
         </p>
       </div>
+      {call.phi_restricted && <Notice>This organisation is in Healthcare Mode. Your role can&apos;t see what was said or the caller&apos;s number, so they are hidden. Your view was recorded in the PHI access log.</Notice>}
+      {call.content_purged && <Notice>This call&apos;s content was removed under your retention schedule or a deletion request.</Notice>}
       {Object.keys(call.providers_used).length > 0 && (
         <Card>
           <h2 className="mb-2 font-medium">Providers and models used</h2>
@@ -64,7 +68,7 @@ export default async function CallPage({ params }: { params: Promise<{ id: strin
       )}
       <Card>
         <h2 className="mb-3 font-medium">Transcript</h2>
-        {call.transcript.length === 0 ? <p className="text-sm text-slate-600">Nothing was said on this call.</p> : (
+        {call.transcript.length === 0 ? <p className="text-sm text-slate-600">{call.phi_restricted ? "Hidden for your role." : call.content_purged ? "Removed under the retention policy." : "Nothing was said on this call."}</p> : (
           <div className="space-y-2 text-sm">
             {call.transcript.map((s) => (
               <p key={s.seq} className={s.speaker === "agent" ? "" : "text-brand-700"}>
@@ -88,6 +92,7 @@ export default async function CallPage({ params }: { params: Promise<{ id: strin
           </ul>
         </Card>
       )}
+      {quality && <CallQualityCard q={quality} />}
       {turns.length > 0 && <Card className="overflow-x-auto p-0">
         <h2 className="px-6 pt-5 font-medium">Response timing (ms)</h2>
         <p className="px-6 text-xs text-slate-500">First audible response is measured from the moment the caller stopped speaking, including the pause the agent waits for.</p>

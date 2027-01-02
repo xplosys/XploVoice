@@ -15,7 +15,7 @@ from ...core.config import get_settings
 from ...core.context import Ctx, require
 from ...core.db import set_context
 from ...core.errors import ApiError, conflict, not_found
-from ...core.permissions import Perm
+from ...core.permissions import Perm, has
 from ..m03_ai import gateway
 from ..m03_ai.adapters.base import ChatMessage
 from ..m04_telephony.models import CallProviderEvent, CallStateTransition
@@ -24,6 +24,11 @@ from ..m05_agents.router import get_agent, get_version
 from ..m05_agents.runtime import engine_config
 from ..m05_agents.schemas import AgentConfig
 from ..m09_tools import conversation
+from ..m15_usage import billing
+from ..m16_analytics.quality import CallQuality, call_quality
+from ..m19_healthcare.mode import phi_mode
+from ..m20_phi.classify import mask_number
+from ..m23_audit import service as phi_log
 from . import dispatch, lifecycle
 from .internal import escalate, record_turn
 from .livekit import room_token
@@ -76,7 +81,20 @@ def _call_out(c: Call, a: Agent, v: AgentVersion) -> dict:
         from_number=c.from_number,
         to_number=c.to_number,
         campaign_id=c.campaign_id,
+        content_purged=c.content_purged_at is not None,
     )
+
+
+def _phi_view(ctx: Ctx) -> tuple[bool, bool]:
+    """(healthcare organisation, may this person see PHI). Outside healthcare mode everyone with calls:read may."""
+    healthcare = phi_mode(ctx.session)
+    return healthcare, (not healthcare) or has(ctx.membership.role, Perm.PHI_READ)
+
+
+def _restrict(out: dict) -> dict:
+    out["from_number"], out["to_number"] = mask_number(out["from_number"]), mask_number(out["to_number"])
+    out["phi_restricted"] = True
+    return out
 
 
 @router.post("/v1/voice/sessions", response_model=VoiceSessionOut, status_code=status.HTTP_201_CREATED)
@@ -88,13 +106,14 @@ def start_browser_call(data: VoiceSessionIn, ctx: Ctx = Depends(require(Perm.CAL
     if data.version_id:
         version = get_version(ctx, agent, data.version_id)
     cfg = AgentConfig.model_validate(version.config)
+    billing.enforce(ctx.session, "call")
     ctx.session.execute(STALE_SQL, {"t": ctx.tenant.id})
     live = ctx.session.scalar(
         select(func.count())
         .select_from(Call)
         .where(Call.tenant_id == ctx.tenant.id, Call.status.not_in(lifecycle.TERMINAL), Call.channel != "chat")
     )
-    if (live or 0) >= s.max_concurrent_calls_per_tenant:
+    if (live or 0) >= billing.max_concurrent_calls(ctx.session):
         raise ApiError(429, "too_many_calls", "Your organisation already has the maximum number of live calls")
     max_seconds = min(cfg.limits.max_call_seconds, s.max_call_seconds)
     call = Call(
@@ -147,7 +166,10 @@ def list_calls(
         .order_by(Call.created_at.desc())
         .limit(limit)
     ).all()
-    return [CallOut(**_call_out(c, a, v)) for c, a, v in rows]
+    healthcare, may = _phi_view(ctx)
+    if healthcare and may and rows:
+        phi_log.log(ctx, "list", "caller_number", None, purpose="calls list")
+    return [CallOut(**(_call_out(c, a, v) if may else _restrict(_call_out(c, a, v)))) for c, a, v in rows]
 
 
 def _get_call(ctx: Ctx, call_id: UUID) -> tuple[Call, Agent, AgentVersion]:
@@ -165,6 +187,19 @@ def _get_call(ctx: Ctx, call_id: UUID) -> tuple[Call, Agent, AgentVersion]:
 @router.get("/v1/calls/{call_id}", response_model=CallDetailOut)
 def read_call(call_id: UUID, ctx: Ctx = Depends(require(Perm.CALLS_READ))) -> CallDetailOut:
     c, a, v = _get_call(ctx, call_id)
+    healthcare, may = _phi_view(ctx)
+    if healthcare:
+        phi_log.log(
+            ctx,
+            "view",
+            "call_transcript",
+            str(c.id),
+            allowed=may,
+            purpose="call detail",
+            reason=None if may else "no phi:read",
+        )
+    if not may:  # the call's outline without what was said or by whom
+        return CallDetailOut(**_restrict(_call_out(c, a, v)), transcript=[], events=[])
     segs = ctx.session.scalars(
         select(TranscriptSegment).where(TranscriptSegment.call_id == c.id).order_by(TranscriptSegment.seq)
     )
@@ -196,6 +231,20 @@ def read_call(call_id: UUID, ctx: Ctx = Depends(require(Perm.CALLS_READ))) -> Ca
                 select(CallProviderEvent).where(CallProviderEvent.call_id == c.id).order_by(CallProviderEvent.id)
             )
         ],
+    )
+
+
+@router.get("/v1/calls/{call_id}/quality", response_model=CallQuality)
+def read_call_quality(call_id: UUID, ctx: Ctx = Depends(require(Perm.CALLS_READ))) -> CallQuality:
+    """Voice quality of one call (Phase 9): reply latency against the target, barge-ins, provider gaps and
+    recoveries, with the reasons for the score. Built from timings only, so it holds no PHI."""
+    c, _, _ = _get_call(ctx, call_id)
+    return call_quality(
+        ctx.session,
+        call_id=c.id,
+        recoveries=c.recoveries,
+        end_reason=c.end_reason,
+        target_ms=get_settings().voice_latency_target_ms,
     )
 
 
@@ -237,6 +286,7 @@ def start_chat(agent_id: UUID, data: ChatStartIn, ctx: Ctx = Depends(require(Per
     if data.version_id:
         version = get_version(ctx, agent, data.version_id)
     cfg = AgentConfig.model_validate(version.config)
+    billing.enforce(ctx.session, "call")
     ctx.session.execute(STALE_CHATS, {"t": ctx.tenant.id})
     call = Call(
         tenant_id=ctx.tenant.id,
@@ -294,7 +344,9 @@ async def chat_message(call_id: UUID, data: ChatIn, ctx: Ctx = Depends(require(P
             )
         )
         ctx.session.flush()
-        engine = engine_config(cfg, name, open_now=True, max_seconds_cap=get_settings().max_call_seconds)
+        engine = engine_config(
+            cfg, name, open_now=True, max_seconds_cap=get_settings().max_call_seconds, healthcare=phi_mode(ctx.session)
+        )
         msgs = [ChatMessage("system", engine["instructions"] + "\n\nThis is a typed test chat.")]
         for g in segs:
             msgs.append(ChatMessage("user" if g.speaker == "caller" else "assistant", g.text))

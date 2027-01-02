@@ -25,7 +25,7 @@ export type SaveResult = { ok?: string; error?: string; agent?: Agent };
 
 /** Saves the builder. The server writes a new immutable version only when something changed. */
 export async function saveAgentAction(
-  id: string, body: { name: string; description: string; note: string; config: AgentConfig },
+  id: string, body: { name: string; description: string; note: string; config: AgentConfig; base_version?: number },
 ): Promise<SaveResult> {
   try {
     const before = await api<Agent>(path(id));

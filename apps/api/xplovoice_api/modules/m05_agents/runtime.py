@@ -3,7 +3,7 @@
 decision for this moment, and the flat settings the engine reads. Done on the server so a worker never decides
 policy (guardrails, hours, escalation) itself."""
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -66,7 +66,30 @@ def hours_summary(hours: BusinessHours) -> str:
     return f"Business hours ({hours.timezone}): " + "; ".join(parts) + "."
 
 
-def system_prompt(cfg: AgentConfig, agent_name: str) -> str:
+def date_context(tz_name: str, at: datetime, days: int = 14) -> str:
+    """Today's date and weekday in the agent's time zone, plus the next `days` days spelled out with their weekday.
+    Without this the model has no idea what day it is and guesses (it called Thursday 31 Dec 2026 a Saturday), and
+    it is unreliable at weekday arithmetic, so it gets a ready-made calendar instead of being asked to count."""
+    local = at.astimezone(ZoneInfo(tz_name))
+    today = local.date()
+    labels = {0: "today", 1: "tomorrow", 2: "day after tomorrow"}
+    rows = []
+    for i in range(days + 1):
+        d = today + timedelta(days=i)
+        rows.append(
+            f"{labels.get(i, f'in {i} days')}: {d.strftime('%A')} {d.day} {d.strftime('%B %Y')} ({d.isoformat()})"
+        )
+    return (
+        f"Right now it is {local.strftime('%A')} {today.day} {local.strftime('%B %Y')}, {local.strftime('%H:%M')} "
+        f'({tz_name} time). Use this calendar for any date or weekday the caller mentions ("tomorrow", "day after '
+        'tomorrow", "next Monday", a date) and never work out a weekday yourself: '
+        + "; ".join(rows)
+        + ". When a tool needs a date, pass the YYYY-MM-DD from this list. If the caller names a date and a weekday "
+        "that don't match, point it out and confirm which one they mean."
+    )
+
+
+def system_prompt(cfg: AgentConfig, agent_name: str, *, healthcare: bool = False, now: datetime | None = None) -> str:
     lines = [cfg.system_prompt.strip()]
     if cfg.business_purpose.strip():
         lines.append(f"Your purpose: {cfg.business_purpose.strip()}")
@@ -75,6 +98,7 @@ def system_prompt(cfg: AgentConfig, agent_name: str) -> str:
         style += f" Personality: {cfg.personality.strip()}"
     lines.append(style)
     lines.append(f"Your name is {agent_name}.")
+    lines.append(date_context(cfg.business_hours.timezone, now or datetime.now(UTC)))
     if summary := hours_summary(cfg.business_hours):
         lines.append(summary)
     if cfg.escalation.enabled:
@@ -93,18 +117,29 @@ def system_prompt(cfg: AgentConfig, agent_name: str) -> str:
             "When reference information is provided, answer questions from it. If it doesn't cover the question, "
             "say you don't know rather than guessing."
         )
-    if cfg.agent_type == "healthcare_admin":
+    if cfg.agent_type == "healthcare_admin" or healthcare:
         lines.append(HEALTHCARE_GUARDRAIL)
     return "\n\n".join(x for x in lines if x)
 
 
-def engine_config(cfg: AgentConfig, agent_name: str, *, open_now: bool, max_seconds_cap: int) -> dict[str, Any]:
-    """The flat settings the engine reads. Keys are stable across agent schema changes."""
+def engine_config(
+    cfg: AgentConfig,
+    agent_name: str,
+    *,
+    open_now: bool,
+    max_seconds_cap: int,
+    healthcare: bool = False,
+    privacy_notice: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """The flat settings the engine reads. Keys are stable across agent schema changes. In a healthcare
+    organisation (Phase 8) every agent gets the administrative-only guardrail, and the organisation's privacy
+    notice is spoken before the greeting."""
     esc = cfg.escalation
     escalation_message = cfg.transfer.announce if esc.action == "transfer" and cfg.transfer.enabled else esc.message
     return {
-        "instructions": system_prompt(cfg, agent_name),
-        "greeting": cfg.greeting,
+        "instructions": system_prompt(cfg, agent_name, healthcare=healthcare, now=now),
+        "greeting": f"{privacy_notice} {cfg.greeting}".strip() if privacy_notice else cfg.greeting,
         "language": cfg.language,
         "voice": cfg.ai.voice,
         "max_call_seconds": min(cfg.limits.max_call_seconds, max_seconds_cap),

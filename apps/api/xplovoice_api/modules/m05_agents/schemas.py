@@ -264,6 +264,9 @@ class AgentUpdate(BaseModel):
     description: str = Field(default="", max_length=500)
     config: AgentConfig
     note: str | None = Field(default=None, max_length=200)  # what changed, shown in version history
+    # The version the editor was opened on. When given and no longer the latest, the save is refused so a stale
+    # browser tab cannot silently undo newer changes (it sends the whole configuration).
+    base_version: int | None = Field(default=None, ge=1)
 
 
 class AgentOut(BaseModel):
