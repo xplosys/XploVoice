@@ -65,6 +65,7 @@ class CallOut(BaseModel):
     state: str = "initiated"
     answered_at: datetime | None = None
     from_number: str | None = None
+    caller_name: str | None = None
     to_number: str | None = None
     campaign_id: UUID | None = None
 

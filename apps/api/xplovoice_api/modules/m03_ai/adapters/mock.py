@@ -77,6 +77,8 @@ def _mock_tool(req: LLMRequest) -> ToolCall | None:
     if any(w in low for w in ("call me back", "interested", "quote", "pricing")):
         args = {"name": name, "interest": said[:500], "wants_callback": "call me back" in low}
         return call("create_lead", args | ({"phone": phone_m.group(1)} if phone_m else {}))
+    if name_m:
+        return call("save_caller_name", {"name": name})
     return None
 
 

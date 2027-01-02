@@ -17,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from ..m03_ai import gateway
 from ..m03_ai.adapters.base import ChatMessage, LLMRequest, ToolCall
 from ..m05_agents.schemas import AgentConfig
+from ..m08_calls import callers
 from ..m11_workflows.service import Actor
 from ..m12_knowledge.service import reference_block, search
 from . import gateway as tools
@@ -31,6 +32,7 @@ TOOL_LABELS = {
     "create_ticket": "Creating a ticket",
     "lookup_order": "Looking up the order",
     "send_sms_confirmation": "Sending a confirmation",
+    callers.TOOL: callers.LABEL,
 }
 
 
@@ -43,6 +45,8 @@ class Turn:
     version_id: UUID
     cfg: AgentConfig
     source: str  # call | chat
+    ask_caller_name: bool = False  # a phone call from a number nobody has named yet: offer save_caller_name
+    caller_name: str | None = None
     info: dict[str, Any] = field(default_factory=dict)  # filled in: retrieval, tools, provider
 
 
@@ -77,9 +81,13 @@ async def respond(
     note = await run_in_threadpool(tools.actions_note, s, turn.call_id)
     if note:
         extra.append(ChatMessage("system", note))
+    if turn.caller_name:  # also when it was saved earlier in this call, after the prompt was written
+        extra.append(ChatMessage("system", f"The caller's name is {turn.caller_name}. Don't ask for it again."))
     head = 1 if msgs and msgs[0].role == "system" else 0
     msgs = msgs[:head] + extra + msgs[head:]
     offered = await run_in_threadpool(tools.specs, s, turn.cfg)
+    if turn.ask_caller_name:
+        offered.append(callers.SPEC)
     actor = Actor(tenant_id=turn.tenant_id, country=turn.country, source=turn.source, call_id=turn.call_id)
     used: list[dict[str, Any]] = turn.info.setdefault("tools", [])
 
@@ -110,6 +118,19 @@ async def respond(
         for i, c in enumerate(calls[:4]):
             label = TOOL_LABELS.get(c.name, "Working on it")
             yield {"tool": {"name": c.name, "label": label, "status": "running"}}
+            if c.name == callers.TOOL:  # built in, not a business tool: it only notes the name on this call
+                res: dict[str, Any] = (
+                    await run_in_threadpool(callers.remember, s, turn.tenant_id, turn.call_id, c.arguments.get("name"))
+                    if turn.ask_caller_name
+                    else {"ok": False, "error": "not_available"}
+                )
+                if res.get("ok"):
+                    turn.ask_caller_name, turn.caller_name = False, res["name"]
+                status = "succeeded" if res.get("ok") else "failed"
+                used.append({"name": c.name, "status": status, "execution_id": ""})
+                yield {"tool": {"name": c.name, "label": label, "status": status}}
+                msgs.append(ChatMessage("tool", json.dumps(res), tool_call_id=c.id))
+                continue
             out = await tools.execute(
                 actor=actor,
                 cfg=turn.cfg,

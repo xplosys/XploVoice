@@ -33,7 +33,7 @@ from ..m05_agents.schemas import AgentConfig
 from ..m09_tools import conversation
 from ..m11_workflows.service import Actor, org_holiday
 from ..m14_support.service import escalation_ticket
-from . import lifecycle
+from . import callers, lifecycle
 from .dispatch import decode_worker_token
 from .livekit import room_token
 from .models import Call, CallEvent, TranscriptSegment
@@ -153,6 +153,10 @@ def bootstrap(call_id: UUID, data: BootstrapIn, w: Worker = Depends(worker_auth)
             open_now = True  # nothing to simulate: the agent has no business hours
         config = engine_config(cfg, name, open_now=open_now, max_seconds_cap=settings.max_call_seconds)
         config["telephony"] = telephony_config(call, cfg)
+        caller_name = callers.recognise(s, call)
+        if note := callers.prompt_note(call):
+            config["instructions"] = f"{config['instructions']}\n\n{note}"
+        config["greeting"] = callers.greeting(config["greeting"], caller_name, cfg.language)
         elapsed = (datetime.now(UTC) - call.connected_at).total_seconds() if call.connected_at else 0.0
         return BootstrapOut(
             call_id=call.id,
@@ -326,6 +330,8 @@ def _turn(s, w: Worker, call: Call, source: str) -> conversation.Turn:  # type: 
         version_id=call.agent_version_id,
         cfg=_agent_cfg(s, call),
         source=source,
+        ask_caller_name=callers.should_ask(call),
+        caller_name=call.caller_name if callers.caller_number(call) else None,
     )
 
 

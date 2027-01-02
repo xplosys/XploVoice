@@ -44,6 +44,7 @@ export default async function CallPage({ params }: { params: Promise<{ id: strin
           <Badge tone={callTone(call.status)}>{call.status}</Badge>
           {call.channel === "sip" && <Badge tone={STATE_TONE[call.state] ?? "slate"}>{label(call.state)}</Badge>}
           {call.channel === "sip" && <span className="font-mono">{call.direction === "inbound" ? `${call.from_number ?? "unknown"} → ${call.to_number}` : `${call.from_number} → ${call.to_number}`}</span>}
+          {call.caller_name && <span>Caller: {call.caller_name}</span>}
           {call.campaign_id && <Link className="underline" href={`/app/campaigns/${call.campaign_id}`}>campaign</Link>}
           {call.end_reason && <span>Ended: {call.end_reason.replaceAll("_", " ")}</span>}
           <span>· <When iso={call.created_at} /></span>

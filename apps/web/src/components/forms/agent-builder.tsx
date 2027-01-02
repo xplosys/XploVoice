@@ -119,7 +119,7 @@ export function AgentBuilder({ agent, models, canEdit, knowledge = [], calendars
             <Field label="Tone" id="tone"><Select id="tone" value={c.tone} onChange={(e) => set("tone", e.target.value)}>
               {TONES.map((t) => <option key={t} value={t}>{t[0].toUpperCase() + t.slice(1)}</option>)}</Select></Field>
           </div>
-          <Field label="Greeting message" id="greeting" hint="The first thing callers hear. Leave empty to let the caller speak first.">
+          <Field label="Greeting message" id="greeting" hint="The first thing callers hear. Write {caller_name} where a returning caller's name should go. Leave empty to let the caller speak first.">
             <Input id="greeting" maxLength={500} value={c.greeting} onChange={(e) => set("greeting", e.target.value)} /></Field>
           <Field label="Language" id="language"><Select id="language" value={c.language} onChange={(e) => set("language", e.target.value as AgentConfig["language"])}>
             {LANGS.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</Select></Field>
